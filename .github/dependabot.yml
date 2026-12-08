@@ -9,3 +9,12 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
+  # The base image, for one reason that is not keeping up with patches. The
+  # image job upgrades the base packages at build time, so a patch arrives
+  # without a pull request. What it cannot do is leave a release series: the
+  # scan fails on --exit-on-eol the day alpine 3.23 stops being maintained,
+  # and that day is the one you want a pull request for, in advance, rather
+  # than a red build on a Monday morning.
+  - package-ecosystem: docker
+    directory: /
+    schedule: { interval: weekly }
