@@ -12,7 +12,18 @@ RUN CGO_ENABLED=0 go build -trimpath \
       -o /smokestack .
 
 FROM alpine:3.23
-RUN apk add --no-cache ca-certificates tzdata libcap && \
+# `apk upgrade` before `apk add`, and it is not redundant with the tag above.
+# alpine:3.23 is a snapshot built on a given day; the 3.23 package repository
+# keeps receiving security patches after it. So a rebuild resolves the tag to
+# the newest snapshot and still installs whatever was frozen into it, which is
+# how three fixed openssl and busybox advisories ended up in this image while
+# the fixes sat published in the repository the image was pulling its own
+# packages from. Upgrading here means a rebuild carries the patches the day
+# Alpine publishes them rather than the day Docker Hub rolls a new snapshot.
+# This costs nothing in reproducibility that a floating tag and --no-cache had
+# not already spent.
+RUN apk upgrade --no-cache && \
+    apk add --no-cache ca-certificates tzdata libcap && \
     adduser -S -D -H -u 10001 smokestack && \
     mkdir -p /var/lib/smokestack && chown smokestack /var/lib/smokestack
 COPY --from=build /smokestack /usr/local/bin/smokestack
