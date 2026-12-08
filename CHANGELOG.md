@@ -2,13 +2,18 @@
 
 Versions are published as signed releases; servers with automatic updates install the newest one directly, whatever versions came in between. The release workflow reads a section straight out of this file and publishes it as the release notes, so how an entry is written matters — see [DEPLOY.md § 6](DEPLOY.md#6-publishing-your-own-releases).
 
-## Unreleased
+## 0.8.7
+
+**A maintenance release, published for one reason: the container image.** No new capability, no change to any measurement. If you install natively, the only thing in here for you is the SQLite engine; if you run the container, the image published with 0.8.6 carries three fixed advisories and this one does not.
 
 - **The container image now installs the current security patches at build time.**
 
   The image is built on `alpine:3.23`, which is a snapshot rather than a moving target: the 3.23 package repository keeps receiving security patches after the snapshot is cut, and a rebuild was resolving the tag to the newest snapshot and then installing whatever had been frozen into it. Three fixed advisories had accumulated that way — two denials of service in OpenSSL's QUIC handling and an information disclosure in BusyBox's HTTP daemon — with the patches sitting published in the very repository the image pulls its packages from. The build now upgrades the base packages before installing its own, so a rebuild carries the patches the day Alpine publishes them.
 
-  None of the three is reachable through smokestack itself: the binary is static, speaks no QUIC and runs no HTTP daemon from BusyBox. They were in the image, not in the program. If you run the container, pull it again once the next version is published; if you install natively, nothing here concerns you.
+  None of the three is reachable through smokestack itself: the binary is static, speaks no QUIC and runs no HTTP daemon from BusyBox. They were in the image, not in the program. If you run the container, pull `v0.8.7` or `latest` once this version is published; if you install natively, nothing here concerns you.
+- **The SQLite engine goes from 1.62.0 to 1.64.0.**
+
+  `modernc.org/sqlite`, the one dependency and the thing that writes every measurement. Two minor versions, the dependency alone: no indirect module moved with it and the `go` directive did not change, which is not how the last two of these went.
 
 ## 0.8.6
 
