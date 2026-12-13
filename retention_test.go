@@ -158,3 +158,102 @@ func TestStatusWindowFollowsInterval(t *testing.T) {
 		}
 	}
 }
+
+func TestPurgeUsesInheritedRetentionAndHonoursOverrides(t *testing.T) {
+	s, id := availStore(t)
+	tg, err := s.TargetByID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetCategoryParams(tg.CategoryID, TargetParams{KeepDays: 7}); err != nil {
+		t.Fatal(err)
+	}
+	tg.Slug, tg.Title, tg.KeepDays = "long", "Long", 60
+	long, err := s.CreateTarget(tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tg.Slug, tg.Title, tg.KeepDays = "short", "Short", 1
+	short, err := s.CreateTarget(tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	sk := NewSketch()
+	sk.Add(1000)
+	for _, target := range []int64{id, long, short} {
+		for _, age := range []int64{2, 7, 30} {
+			_, err := s.mxw.Exec(`INSERT INTO roll_1h(target_id,probe_id,bucket,sent,lost,cnt,min_us,max_us,sum_us,sumsq_us,sketch)
+			 VALUES(?,1,?,1,0,1,1,1,1,1,?)`, target, now-age*86400, sk.MarshalBinary())
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	check := func(target int64, want int) {
+		t.Helper()
+		var got int
+		if err := s.mx.QueryRow("SELECT COUNT(*) FROM roll_1h WHERE target_id=?", target).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("target %d kept %d rows, want %d", target, got, want)
+		}
+	}
+	if err := s.Purge(now); err != nil {
+		t.Fatal(err)
+	}
+	check(id, 2) // The cutoff itself is retained.
+	check(long, 3)
+	check(short, 0)
+	if err := s.SetCategoryParams(tg.CategoryID, TargetParams{KeepDays: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Purge(now); err != nil {
+		t.Fatal(err)
+	}
+	check(id, 1)
+	check(long, 3)
+}
+
+func TestLegacyCategoryRetentionRequiresResave(t *testing.T) {
+	s, id := availStore(t)
+	tg, err := s.TargetByID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.cfg.Exec("UPDATE categories SET keep_days=7 WHERE id=?", tg.CategoryID); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	sk := NewSketch()
+	sk.Add(1000)
+	if _, err := s.mxw.Exec(`INSERT INTO roll_1h(target_id,probe_id,bucket,sent,lost,cnt,min_us,max_us,sum_us,sumsq_us,sketch)
+		 VALUES(?,1,?,1,0,1,1,1,1,1,?)`, id, now-30*86400, sk.MarshalBinary()); err != nil {
+		t.Fatal(err)
+	}
+	for _, pending := range []bool{true, false} {
+		cats, err := s.Tree(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cats) != 1 || cats[0].RetentionPending != pending || cats[0].Params.KeepDays != 7 {
+			t.Fatalf("wrong category state, pending=%v: %+v", pending, cats)
+		}
+		if err := s.Purge(now); err != nil {
+			t.Fatal(err)
+		}
+		var got int
+		if err := s.mx.QueryRow("SELECT COUNT(*) FROM roll_1h WHERE target_id=?", id).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != b2i(pending) {
+			t.Fatalf("pending=%v, retained %d rows", pending, got)
+		}
+		if pending {
+			if err := s.SetCategoryParams(tg.CategoryID, cats[0].Params); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}

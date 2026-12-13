@@ -105,7 +105,7 @@ async function viewTargets(m){
             [1800,"30 min"],[3600,"1 hour"]].map(([v,l])=>html`<option value="${v}">${l}</option>`)}</datalist>
           <div style="font-size:11px;color:var(--ink3);margin-top:3px">The burst must fit:
             packets × spacing + timeout under 75 % of the interval.</div></div>
-        <div class="field"><label>Keep measurements for (days, 0 = instance tiers)</label>
+        <div class="field"><label>Keep measurements for (days, 0 inherits from the category, then the instance)</label>
           <input id="tkeep" type="number" min="0" max="3650" value="0"></div>
         <div class="field"><label>Warn above this loss (%, 0 = instance default)</label>
           <input id="tlw" type="number" min="0" max="100" step="0.1" value="0"></div>
@@ -195,6 +195,8 @@ async function viewTargets(m){
           that leaves the field empty. Changing it changes what those targets measure, at once —
           the count next to each field is how many that is right now. Empty means the category lends
           nothing and the target keeps what it has.</p>
+        ${c.retention_pending?html`<p class="note">The previous version did not enforce this retention period.
+          Review the number of days and save to start applying it, or clear it to keep the instance policy.</p>`:""}
         <div class="row2">${[["interval_s","Interval (s)",10,86400,1],
                              ["packets","Packets",3,50,1],
                              ["spacing_ms","Spacing (ms)",0,60000,1],
@@ -239,6 +241,11 @@ async function viewTargets(m){
       const v=(document.getElementById("cp-"+id+"-"+k).value||"").trim();
       body[k]=v===""?0:parseFloat(v);
     });
+    const category=tree.find(c=>String(c.id)===id);
+    const oldKeep=category?.retention_pending?0:Number(category?.params?.keep_days)||0;
+    if(body.keep_days>0 && (!oldKeep || body.keep_days<oldKeep) &&
+      !confirm("The next purge will permanently remove measurements and traceroutes older than "+
+        body.keep_days+" days for targets inheriting this setting. Save these parameters?")) return;
     try{const r=await api("PUT","/api/v1/admin/categories/"+id+"/params",body);
       toast("Parameters saved");render();}catch(e){toast(e.message,true);}
   });
@@ -249,7 +256,7 @@ async function viewTargets(m){
         (document.getElementById("cp-"+id+"-"+k).value||"").trim()!=="");
     if(!fields.length){toast("Set a value on this category first",true);return;}
     if(!confirm("Clear "+fields.join(", ")+" on every target of this category, so the category's "+
-      "values apply to all of them? Measurements are untouched; only what the next one does changes."))
+      "values apply to all of them?"+(fields.includes("keep_days")?" The next purge may permanently remove older measurements.":"")))
       return;
     try{const r=await api("POST","/api/v1/admin/categories/"+id+"/reset",{fields});
       toast(r.targets+" target(s) now inherit");render();}catch(e){toast(e.message,true);}
