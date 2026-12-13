@@ -1104,15 +1104,6 @@ func (a *API) categoryParamsPut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	// A category value that would make an inheriting target overrun its
-	// burst is refused before it takes effect, naming the target.
-	if bad, err := a.store.CategoryWouldBreak(id); err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	} else if bad != "" {
-		writeErr(w, 400, bad)
-		return
-	}
 	go ovCache.build()
 	writeJSON(w, map[string]any{"ok": true, "inheriting": a.store.InheritCounts(id)})
 }
