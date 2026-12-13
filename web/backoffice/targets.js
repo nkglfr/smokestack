@@ -13,8 +13,8 @@ let EDIT=null;   // target being edited, null when creating
 async function viewTargets(m){
   const editing=!!EDIT;
   H.render(m,html`<h2>Targets and categories</h2>
-    <p class="lead">A burst must fit in its interval: packets × spacing + timeout must stay
-      below 75 % of the interval. At 30 s, use 10 packets spaced by 200 ms.
+    <p class="lead">A burst can use up to 75 % of its interval. ICMP and DNS can have several
+      packets in flight. TCP, UDP echo, NTP, HTTP and SSH wait for each reply, so allow a timeout per request. Spacing is the minimum time between starts.
       A <strong>private</strong> target is measured like any other but never appears on the public
       site: useful for tests, for internal addresses, or for a customer link.</p>
 
@@ -103,7 +103,7 @@ async function viewTargets(m){
           <input id="tiv" type="number" min="10" max="86400" placeholder="—" list="ivs">
           <datalist id="ivs">${[[30,"30 s"],[60,"1 min"],[120,"2 min"],[300,"5 min"],[600,"10 min"],
             [1800,"30 min"],[3600,"1 hour"]].map(([v,l])=>html`<option value="${v}">${l}</option>`)}</datalist>
-          <div style="font-size:11px;color:var(--ink3);margin-top:3px">The burst must fit:
+          <div style="font-size:11px;color:var(--ink3);margin-top:3px">For ICMP and DNS, keep
             packets × spacing + timeout under 75 % of the interval.</div></div>
         <div class="field"><label>Keep measurements for (days, 0 = instance tiers)</label>
           <input id="tkeep" type="number" min="0" max="3650" value="0"></div>

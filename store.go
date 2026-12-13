@@ -1331,6 +1331,19 @@ func validProto(p string) bool {
 	return false
 }
 
+// ICMP and DNS send a burst while earlier packets are still in flight.
+// The other protocols wait for each answer before sending the next request.
+// Their spacing is a minimum between starts, so a timeout can consume it.
+func (t *Target) burstMillis() int64 {
+	n, gap, timeout := int64(t.Packets), int64(t.SpacingMs), int64(t.TimeoutMs)
+	switch t.Proto {
+	case "", "icmp", "dns":
+		return n*gap + timeout
+	default:
+		return max(n-1, 0)*max(gap, timeout) + timeout
+	}
+}
+
 func checkTarget(t *Target) error {
 	// The host is cleaned before anything else: a tab pasted in front of an
 	// address must not create a target that can never be measured.
@@ -1450,9 +1463,14 @@ func checkTarget(t *Target) error {
 	if t.LatFactor != 0 && (t.LatFactor < 1.05 || t.LatFactor > 100) {
 		return fmt.Errorf("lat_factor must be 0 (instance default) or between 1.05 and 100")
 	}
-	if t.IntervalS > 0 && t.Packets > 0 &&
-		int64(t.Packets*t.SpacingMs+t.TimeoutMs) > t.IntervalS*1000*3/4 {
-		return fmt.Errorf("packets x spacing_ms + timeout_ms exceeds 75%% of the interval")
+	// Bound inputs before converting to durations or multiplying by the
+	// packet count. No individual delay can fit beyond a day's interval.
+	if t.SpacingMs > 86400000 || t.TimeoutMs > 86400000 {
+		return fmt.Errorf("spacing_ms and timeout_ms must not exceed one day")
+	}
+	if t.IntervalS > 0 && t.Packets > 0 && t.burstMillis() > t.IntervalS*750 {
+		return fmt.Errorf("%s burst can take %d ms, exceeding 75%% of the interval (%d ms): "+
+			"increase interval_s or reduce packets, spacing_ms or timeout_ms", t.Proto, t.burstMillis(), t.IntervalS*750)
 	}
 	return nil
 }

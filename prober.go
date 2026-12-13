@@ -523,7 +523,7 @@ func (p *Prober) runTCP(t *Target) ([]float64, string) {
 			lastErr = err.Error()
 		}
 		if i < t.Packets-1 {
-			time.Sleep(spacing)
+			time.Sleep(spacing - time.Since(start))
 		}
 	}
 	if len(out) == 0 {
@@ -596,7 +596,7 @@ func (p *Prober) runUDP(t *Target) ([]float64, string) {
 		if _, err := c.Write(payload); err != nil {
 			lastErr = udpEchoError(err, port)
 			if i < t.Packets-1 {
-				time.Sleep(spacing)
+				time.Sleep(spacing - time.Since(start))
 			}
 			continue
 		}
@@ -616,7 +616,7 @@ func (p *Prober) runUDP(t *Target) ([]float64, string) {
 			}
 		}
 		if i < t.Packets-1 {
-			time.Sleep(spacing)
+			time.Sleep(spacing - time.Since(start))
 		}
 	}
 	if len(out) == 0 {

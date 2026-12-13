@@ -66,6 +66,7 @@ func (p *Prober) runHTTP(t *Target) ([]float64, string) {
 	var out []float64
 	var lastErr string
 	for i := 0; i < t.Packets; i++ {
+		start := time.Now()
 		rtt, why := httpOnce(client, target, timeout)
 		if why != "" {
 			lastErr = why
@@ -73,7 +74,7 @@ func (p *Prober) runHTTP(t *Target) ([]float64, string) {
 			out = append(out, rtt)
 		}
 		if i < t.Packets-1 {
-			time.Sleep(spacing)
+			time.Sleep(spacing - time.Since(start))
 		}
 	}
 	if len(out) == 0 {
