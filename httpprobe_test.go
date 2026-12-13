@@ -307,3 +307,30 @@ func TestHTTPRefusesAnUntrustedCertificate(t *testing.T) {
 			"error was not surfaced where it happened", took)
 	}
 }
+
+func TestHTTPSettingsSurviveTargetEdits(t *testing.T) {
+	store := bdStore(t)
+	id := bdTarget(t, store, "web", "example.org", "http", 8080)
+	api := &API{store: store}
+	for _, tc := range []struct{ body, path, scheme string }{
+		{`{"http_path":"/health?ready=1","http_scheme":"https"}`, "/health?ready=1", "https"},
+		{`{"title":"Renamed"}`, "/health?ready=1", "https"},
+		{`{"http_scheme":"http"}`, "/health?ready=1", "http"},
+		{`{"http_path":"","http_scheme":""}`, "", ""},
+	} {
+		req := httptest.NewRequest("PATCH", "/", strings.NewReader(tc.body))
+		req.SetPathValue("id", strconv.FormatInt(id, 10))
+		rec := httptest.NewRecorder()
+		api.targetsPatch(rec, req)
+		if rec.Code != 200 {
+			t.Fatal(rec.Body.String())
+		}
+		got, err := store.TargetByID(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.HTTPPath != tc.path || got.HTTPScheme != tc.scheme {
+			t.Errorf("after %s stored path %q and scheme %q, want %q and %q", tc.body, got.HTTPPath, got.HTTPScheme, tc.path, tc.scheme)
+		}
+	}
+}
