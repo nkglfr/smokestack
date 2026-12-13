@@ -2017,33 +2017,25 @@ func tierOf(table string) int {
 	return 0
 }
 
-// tierFrom returns the index in cascade of the finest tier the span justifies
-// that still holds the start of the window.
-//
-// The span alone cannot say this. Three hours is a samples-sized window, but
-// samples is kept 48 h, so three hours taken three days ago reads an empty
-// table and the page announces a target that has never been measured (#114).
-// A window ending now keeps reading exactly the table it reads today; only
-// one reaching further back than its tier's retention moves to the next.
-//
-// Retention is nominal here: the instance tiers and the clock, no query. A
-// target with its own keep_days may hold nothing that old in any table, which
-// this cannot know and Series handles when the read comes back empty.
-func tierFrom(from, to, now int64) int {
-	table, _ := pickTable(to - from)
+// coveringTier starts at the desired resolution and moves to a coarser
+// table if the purge policy cuts through the requested window. An empty
+// result check alone misses a tier that still holds recent measurements.
+func (c RetentionConfig) coveringTier(table string, from, now int64) int {
+	days := c.Days()
 	i := tierOf(table)
-	// Walk coarser while the tier no longer reaches back to `from`. The last
-	// tier is kept for ever, so this always terminates on it at the latest.
-	for i+1 < len(cascade) && cascade[i].keep > 0 && from < now-cascade[i].keep {
+	for i+1 < len(cascade) && days[i] > 0 && from < now-int64(days[i])*86400 {
 		i++
 	}
 	return i
 }
 
-// pickTableFrom is tierFrom named by table and step, for callers that want
-// the resolution rather than the tier.
-func pickTableFrom(from, to, now int64) (string, int64) {
-	g := cascade[tierFrom(from, to, now)]
+func (c RetentionConfig) tierFrom(from, to, now int64) int {
+	table, _ := pickTable(to - from)
+	return c.coveringTier(table, from, now)
+}
+
+func (c RetentionConfig) pickTableFrom(from, to, now int64) (string, int64) {
+	g := cascade[c.tierFrom(from, to, now)]
 	return g.table, g.secs
 }
 
@@ -2097,6 +2089,10 @@ func (s *Store) seriesRows(table string, targetID, probeID, from, to int64) ([]s
 // (0 = sans limite) fusionne les points consecutifs pour alleger la
 // reponse, sans fausser les percentiles.
 func (s *Store) Series(targetID, probeID, from, to int64, maxPoints int) (*Series, error) {
+	return s.seriesWithRetention(targetID, probeID, from, to, maxPoints, s.RetentionConfig(), time.Now().Unix())
+}
+
+func (s *Store) seriesWithRetention(targetID, probeID, from, to int64, maxPoints int, retention RetentionConfig, now int64) (*Series, error) {
 	// The nominal tier can still come back empty when the target carries its
 	// own keep_days, which tierFrom cannot see. Walking on costs one indexed
 	// query per coarser tier, and only in that case: a window that holds
@@ -2104,7 +2100,7 @@ func (s *Store) Series(targetID, probeID, from, to int64, maxPoints int) (*Serie
 	var table string
 	var step int64
 	var list []seriesRow
-	for i := tierFrom(from, to, time.Now().Unix()); ; i++ {
+	for i := retention.tierFrom(from, to, now); ; i++ {
 		table, step = cascade[i].table, cascade[i].secs
 		rows, err := s.seriesRows(table, targetID, probeID, from, to)
 		if err != nil {

@@ -75,7 +75,7 @@ func TestAShortWindowOverAnOldPeriodLeavesSamples(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			table, step := pickTableFrom(c.from, c.to, now)
+			table, step := defaultRetention().pickTableFrom(c.from, c.to, now)
 			if table != c.wantTable || step != c.wantStep {
 				t.Errorf("pickTableFrom = %s/%d, want %s/%d",
 					table, step, c.wantTable, c.wantStep)
@@ -93,7 +93,7 @@ func TestWindowsEndingNowAreUnchanged(t *testing.T) {
 		500 * 86400, 900 * 86400,
 	} {
 		wantTable, wantStep := pickTable(span)
-		table, step := pickTableFrom(now-span, now, now)
+		table, step := defaultRetention().pickTableFrom(now-span, now, now)
 		if table != wantTable || step != wantStep {
 			t.Errorf("span %ds ending now: pickTableFrom = %s/%d, pickTable = %s/%d",
 				span, table, step, wantTable, wantStep)
@@ -146,7 +146,7 @@ func TestSeriesFallsBackWhenTheNominalTierIsEmpty(t *testing.T) {
 	}
 
 	// On the clock alone this window is a roll_1m one, and roll_1m is empty.
-	if table, _ := pickTableFrom(from, to, now); table != "roll_1m" {
+	if table, _ := defaultRetention().pickTableFrom(from, to, now); table != "roll_1m" {
 		t.Fatalf("precondition: expected the nominal tier to be roll_1m, got %s", table)
 	}
 

@@ -57,15 +57,21 @@ var availWindows = []struct {
 func (s *Store) Availability(targetID, probeID int64, now time.Time) []AvailWindow {
 	out := make([]AvailWindow, 0, len(availWindows))
 	end := now.Unix()
+	retention := s.RetentionConfig()
 	for _, w := range availWindows {
-		out = append(out, s.availWindow(targetID, probeID, w.label, end-w.secs, end))
+		out = append(out, s.availWindowWithRetention(targetID, probeID, w.label, end-w.secs, end, retention))
 	}
 	return out
 }
 
 func (s *Store) availWindow(targetID, probeID int64, label string, from, to int64) AvailWindow {
+	return s.availWindowWithRetention(targetID, probeID, label, from, to, s.RetentionConfig())
+}
+
+func (s *Store) availWindowWithRetention(targetID, probeID int64, label string, from, to int64, retention RetentionConfig) AvailWindow {
 	a := AvailWindow{Label: label, Since: from}
-	table := availTable(to - from)
+	tier := retention.coveringTier(availTable(to-from), from, to)
+	table := cascade[tier].table
 	var passes, down, first int64
 	err := s.mx.QueryRow(fmt.Sprintf(
 		`SELECT COALESCE(SUM(passes),0), COALESCE(SUM(down),0),
@@ -94,7 +100,6 @@ func (s *Store) availWindow(targetID, probeID int64, label string, from, to int6
 	if passes <= 0 {
 		// Toute la fenetre etait en maintenance : le chiffre est inconnu,
 		// pas nul, et l'interface le dit.
-		a.Excluded, a.Passes, a.Down = 0, 0, 0
 		return a
 	}
 	a.Passes, a.Down, a.First = passes, down, first

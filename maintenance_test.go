@@ -269,6 +269,9 @@ func TestMaintenanceCoveringEverything(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := store.availWindow(id, 1, "1h", base-60, now.Unix()+60)
+	if w.Excluded != 20 {
+		t.Errorf("got %d excluded passes, want all 20", w.Excluded)
+	}
 	if w.Pct != nil {
 		t.Errorf("a period entirely under maintenance has no availability, got %v", *w.Pct)
 	}

@@ -391,7 +391,8 @@ func (a *API) series(w http.ResponseWriter, r *http.Request) {
 	// window answered from hourly buckets, which costs nothing in
 	// correctness — the key carries from and to — and quietly spends the
 	// cache on entries nobody hits twice.
-	_, step := pickTableFrom(from, to, now)
+	retention := a.store.RetentionConfig()
+	_, step := retention.pickTableFrom(from, to, now)
 	quant := step
 	if quant < 30 {
 		quant = 30
@@ -406,7 +407,7 @@ func (a *API) series(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var err error
-		s, err = a.store.Series(targetID, probeID, from, to, points)
+		s, err = a.store.seriesWithRetention(targetID, probeID, from, to, points, retention, now)
 		<-seriesSlots
 		if err != nil {
 			writeErr(w, 500, err.Error())
