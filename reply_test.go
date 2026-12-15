@@ -167,7 +167,7 @@ type timedEchoConn struct {
 func (c *timedEchoConn) WriteTo(b []byte, _ net.Addr) (int, error) {
 	reply := append([]byte(nil), b...)
 	reply[0] = 0
-	sent := int64(binary.BigEndian.Uint64(reply[8:16]))
+	sent := c.p.sentAt[binary.BigEndian.Uint16(reply[6:8])]
 	c.p.handleReply(reply, 0, sent+int64(c.delay))
 	return len(b), nil
 }
@@ -195,8 +195,34 @@ func TestICMPSequenceExhaustion(t *testing.T) {
 	if _, ok := p.nextSeq(&inflight{}); ok {
 		t.Fatal("allocated a sequence while every number was reserved")
 	}
+	if p.sequenceExhaustions != 1 {
+		t.Fatal("missing probe exhaustion count")
+	}
 	p.release([]uint16{0})
 	if seq, ok := p.nextSeq(&inflight{}); !ok || seq != 0 {
 		t.Fatalf("expected the one free sequence after wrap, got %d, ok=%v", seq, ok)
+	}
+}
+
+func TestICMPTimeoutUsesLocalClock(t *testing.T) {
+	p := &Prober{id: 42, pending: map[uint16]*inflight{}, sentAt: map[uint16]int64{}}
+	fl := &inflight{timeout: 10 * time.Millisecond}
+	for _, tc := range []struct {
+		age, echo time.Duration
+		want      bool
+	}{
+		{5, 20, true}, {20, 5, false}, {10, 10, true},
+	} {
+		seq, _ := p.nextSeq(fl)
+		b := echoRequest(false, p.id, seq)
+		b[0] = 0
+		now := p.sentAt[seq] + int64(tc.age*time.Millisecond)
+		binary.BigEndian.PutUint64(b[8:16], uint64(now-int64(tc.echo*time.Millisecond)))
+		if got := p.handleReply(b, 0, now); got != tc.want {
+			t.Errorf("local age %d ms, echoed age %d ms: accepted=%v", tc.age, tc.echo, got)
+		}
+	}
+	if len(fl.rtts) != 2 || fl.rtts[0] != 20000 {
+		t.Fatalf("unexpected RTTs %v", fl.rtts)
 	}
 }

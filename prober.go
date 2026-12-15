@@ -71,9 +71,10 @@ type Prober struct {
 	id       uint16
 	kernelTS bool
 
-	mu      sync.Mutex
-	seq     uint16
-	pending map[uint16]*inflight
+	mu                  sync.Mutex
+	seq                 uint16
+	sequenceExhaustions uint64
+	pending             map[uint16]*inflight
 	// sentAt keeps the send time of each sequence number on our side. The
 	// time also travels in the packet, but a reply is not required to echo
 	// the payload, and several home routers and CPE reply with a truncated
@@ -240,6 +241,11 @@ func (p *Prober) nextSeq(fl *inflight) (uint16, bool) {
 	// Reserve each sequence until its pass releases it. On wraparound a
 	// newer pass must neither replace an old one nor be freed by it.
 	if len(p.pending) == 1<<16 {
+		p.sequenceExhaustions++
+		// Log the first miss and powers of two so an overloaded probe stays quiet.
+		if n := p.sequenceExhaustions; n&(n-1) == 0 {
+			log.Printf("probe: ICMP sequences exhausted (%d allocation failures)", n)
+		}
 		return 0, false
 	}
 	p.seq++
@@ -274,6 +280,11 @@ func (p *Prober) handleReply(b []byte, reply byte, now int64) bool {
 	if fl == nil || sent <= 0 {
 		return false
 	}
+	// Only our own send time determines whether the reply arrived in time.
+	age := time.Duration(now - sent)
+	if age < 0 || age > 60*time.Second || (fl.timeout > 0 && age > fl.timeout) {
+		return false
+	}
 	// The echoed timestamp is used when it is there and plausible; our own
 	// record is the fallback, so a truncated or rewritten payload no longer
 	// turns an answered probe into a lost one.
@@ -283,9 +294,6 @@ func (p *Prober) handleReply(b []byte, reply byte, now int64) bool {
 		}
 	}
 	elapsed := time.Duration(now - sent)
-	if elapsed < 0 || elapsed > 60*time.Second || (fl.timeout > 0 && elapsed > fl.timeout) {
-		return false
-	}
 	fl.mu.Lock()
 	defer fl.mu.Unlock()
 	if fl.done {
@@ -468,7 +476,7 @@ func (p *Prober) runICMP(t *Target) ([]float64, string) {
 	for i := 0; i < t.Packets; i++ {
 		seq, ok := p.nextSeq(fl)
 		if !ok {
-			return nil, "no free ICMP sequence numbers on this probe"
+			return nil, "probe could not send ICMP request"
 		}
 		seqs = append(seqs, seq)
 		pkt := echoRequest(v6, p.id, seq)
