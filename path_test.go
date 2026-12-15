@@ -1378,3 +1378,28 @@ func TestBulkResetIsAtomic(t *testing.T) {
 		t.Fatalf("valid reset returned %d, %v", n, err)
 	}
 }
+
+func TestCategoryWriteErrors(t *testing.T) {
+	s := bdStore(t)
+	api := &API{store: s}
+	if err := s.cfg.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		handle http.HandlerFunc
+		body   string
+		want   int
+	}{
+		{api.categoryParamsPut, "{}", 500},
+		{api.categoryReset, `{"fields":["interval_s"]}`, 500},
+		{api.categoryReset, `{"fields":["invalid"]}`, 400},
+	} {
+		req := httptest.NewRequest("PUT", "/", strings.NewReader(tc.body))
+		req.SetPathValue("id", "1")
+		rec := httptest.NewRecorder()
+		tc.handle(rec, req)
+		if rec.Code != tc.want || strings.Contains(rec.Body.String(), "database is closed") {
+			t.Errorf("got %d %s", rec.Code, rec.Body)
+		}
+	}
+}

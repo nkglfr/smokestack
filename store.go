@@ -524,13 +524,16 @@ func (s *Store) CategoryParams() map[int64]TargetParams {
 	return out
 }
 
+// categoryInputError identifies a rejected edit, not a database failure.
+type categoryInputError struct{ error }
+
 // SetCategoryParams stores what the category lends to its targets. The
 // values are checked against the same limits as a target's own, so a
 // category cannot push a target into a state the target itself would have
 // been refused.
 func (s *Store) SetCategoryParams(id int64, p TargetParams) error {
 	if err := checkParams(p); err != nil {
-		return err
+		return categoryInputError{err}
 	}
 	_, err := s.applyCategoryChange(id,
 		`UPDATE categories SET interval_s=?,packets=?,spacing_ms=?,timeout_ms=?,
@@ -578,13 +581,13 @@ func (s *Store) InheritCounts(catID int64) map[string]int {
 // category parameter would change nothing and look broken.
 func (s *Store) ResetToInherit(catID int64, fields []string) (int64, error) {
 	if len(fields) == 0 {
-		return 0, fmt.Errorf("name at least one parameter to reset")
+		return 0, categoryInputError{fmt.Errorf("name at least one parameter to reset")}
 	}
 	set := make([]string, 0, len(fields))
 	for _, f := range fields {
 		col, ok := inheritableFields[f]
 		if !ok {
-			return 0, fmt.Errorf("%q is not a parameter a category can lend", f)
+			return 0, categoryInputError{fmt.Errorf("%q is not a parameter a category can lend", f)}
 		}
 		set = append(set, col+"=0")
 	}
@@ -610,6 +613,9 @@ func (s *Store) applyCategoryChange(catID int64, query string, args ...any) (int
 		return 0, err
 	}
 	params, err := scanParams(tx.QueryRow(`SELECT `+catParamCols+` FROM categories WHERE id=?`, catID).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, categoryInputError{errors.New("unknown category")}
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -628,7 +634,7 @@ func (s *Store) applyCategoryChange(catID int64, query string, args ...any) (int
 		t.inherit(params)
 		t.inherit(shipped)
 		if err := checkTarget(t); err != nil {
-			return 0, fmt.Errorf("these values do not work for %s (%s): %w", t.Title, t.Slug, err)
+			return 0, categoryInputError{fmt.Errorf("these values do not work for %s (%s): %w", t.Title, t.Slug, err)}
 		}
 	}
 	if err := tx.Commit(); err != nil {
