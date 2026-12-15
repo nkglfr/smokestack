@@ -21,7 +21,7 @@ name: release
 # Makefile); this makes the build and the audit agree on one version instead
 # of judging a different binary from the one that ships.
 env:
-  GOTOOLCHAIN: go1.26.11
+  GOTOOLCHAIN: go1.26.12
 
 on:
   push:
