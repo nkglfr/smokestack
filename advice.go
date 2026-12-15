@@ -87,7 +87,7 @@ func adviseTarget(t *Target, st passStats, addrCount int) advice {
 		// An existing target may predate protocol-aware validation.
 		a.Suggestions = append(a.Suggestions, suggestion{
 			Label: "Increase the interval",
-			Why:   fmt.Sprintf("a pass may take %.1f s when requests time out and skip the next check", float64(burst)/1000),
+			Why:   fmt.Sprintf("a pass may take %.1f s when requests time out and skip the next check. Existing targets keep running. Increase the interval before saving changes", float64(burst)/1000),
 			Patch: map[string]any{"interval_s": (burst + 749) / 750},
 		})
 	} else if t.IntervalS > 0 && float64(burst) > 0.6*float64(t.IntervalS)*1000 {

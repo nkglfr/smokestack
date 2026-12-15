@@ -104,7 +104,8 @@ async function viewTargets(m){
           <datalist id="ivs">${[[30,"30 s"],[60,"1 min"],[120,"2 min"],[300,"5 min"],[600,"10 min"],
             [1800,"30 min"],[3600,"1 hour"]].map(([v,l])=>html`<option value="${v}">${l}</option>`)}</datalist>
           <div style="font-size:11px;color:var(--ink3);margin-top:3px">For ICMP and DNS, keep
-            packets × spacing + timeout under 75 % of the interval.</div></div>
+            packets × spacing + timeout within 75 % of the interval. For TCP, UDP echo, NTP, HTTP and SSH, use
+            (packets − 1) × max(spacing, timeout) + timeout for the same limit.</div></div>
         <div class="field"><label>Keep measurements for (days, 0 = instance tiers)</label>
           <input id="tkeep" type="number" min="0" max="3650" value="0"></div>
         <div class="field"><label>Warn above this loss (%, 0 = instance default)</label>
