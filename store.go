@@ -299,9 +299,6 @@ func OpenStore(dir string) (*Store, error) {
 	} {
 		addColumn(cfg, "categories", c)
 	}
-	// Older releases stored category retention without enforcing it. An
-	// upgrade alone must never start deleting history based on those values.
-	addColumn(cfg, "categories", "retention_active INTEGER NOT NULL DEFAULT 0")
 	// Where a probe measures from, in two columns rather than one. seen_address
 	// is what the service observes when the probe connects, which is right
 	// without anyone filling anything in; address is what the operator states,
@@ -477,8 +474,7 @@ type Category struct {
 	// Params : valeurs appliquees aux cibles de la categorie qui n'en
 	// declarent pas. Liaison dynamique : les changer ici change ce que
 	// mesurent toutes celles qui heritent, sans les toucher une par une.
-	Params           TargetParams `json:"params"`
-	RetentionPending bool         `json:"retention_pending,omitempty"`
+	Params TargetParams `json:"params"`
 }
 
 // TargetParams est l'ensemble des reglages qu'une cible peut heriter de sa
@@ -511,21 +507,17 @@ func scanParams(scan func(...any) error) (TargetParams, error) {
 // resolving a list of targets costs one query rather than one per target.
 func (s *Store) CategoryParams() map[int64]TargetParams {
 	out := map[int64]TargetParams{}
-	rows, err := s.cfg.Query(`SELECT id,retention_active,` + catParamCols + ` FROM categories`)
+	rows, err := s.cfg.Query(`SELECT id,` + catParamCols + ` FROM categories`)
 	if err != nil {
 		return out
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id int64
-		var active int
 		p, err := scanParams(func(dst ...any) error {
-			return rows.Scan(append([]any{&id, &active}, dst...)...)
+			return rows.Scan(append([]any{&id}, dst...)...)
 		})
 		if err == nil {
-			if active == 0 {
-				p.KeepDays = 0
-			}
 			out[id] = p
 		}
 	}
@@ -542,7 +534,7 @@ func (s *Store) SetCategoryParams(id int64, p TargetParams) error {
 	}
 	_, err := s.cfg.Exec(
 		`UPDATE categories SET interval_s=?,packets=?,spacing_ms=?,timeout_ms=?,
-		        keep_days=?,retention_active=1,trace_hours=?,loss_warn=?,loss_crit=?,lat_factor=?
+		        keep_days=?,trace_hours=?,loss_warn=?,loss_crit=?,lat_factor=?
 		  WHERE id=?`,
 		p.IntervalS, p.Packets, p.SpacingMs, p.TimeoutMs, p.KeepDays,
 		p.TraceHours, p.LossWarn, p.LossCrit, p.LatFactor, id)
@@ -751,7 +743,7 @@ func scanTargets(rows *sql.Rows) ([]*Target, error) {
 
 func (s *Store) Tree(publicOnly bool) ([]*Category, error) {
 	rows, err := s.cfg.Query(
-		`SELECT id,parent_id,slug,menu_fr,menu_en,public,retention_active,` + catParamCols +
+		`SELECT id,parent_id,slug,menu_fr,menu_en,public,` + catParamCols +
 			` FROM categories ORDER BY position, id`)
 	if err != nil {
 		return nil, err
@@ -762,9 +754,9 @@ func (s *Store) Tree(publicOnly bool) ([]*Category, error) {
 	byID := map[int64]*Category{}
 	for rows.Next() {
 		c := &Category{Targets: []*Target{}}
-		var pub, active int
+		var pub int
 		var parent sql.NullInt64
-		if err := rows.Scan(&c.ID, &parent, &c.Slug, &c.MenuFR, &c.MenuEN, &pub, &active,
+		if err := rows.Scan(&c.ID, &parent, &c.Slug, &c.MenuFR, &c.MenuEN, &pub,
 			&c.Params.IntervalS, &c.Params.Packets, &c.Params.SpacingMs,
 			&c.Params.TimeoutMs, &c.Params.KeepDays, &c.Params.TraceHours,
 			&c.Params.LossWarn, &c.Params.LossCrit, &c.Params.LatFactor); err != nil {
@@ -775,13 +767,6 @@ func (s *Store) Tree(publicOnly bool) ([]*Category, error) {
 			c.ParentID = &v
 		}
 		c.Public = pub == 1
-		if active == 0 && c.Params.KeepDays > 0 {
-			if publicOnly {
-				c.Params.KeepDays = 0
-			} else {
-				c.RetentionPending = true
-			}
-		}
 		if publicOnly && !c.Public {
 			continue
 		}
@@ -1949,11 +1934,7 @@ func (s *Store) Purge(now int64) error {
 // instance tiers: a test target has no business keeping ten years of daily
 // aggregates, and nothing else should decide that for the operator.
 func (s *Store) purgePerTarget(now int64) error {
-	// As in Target.inherit, only a zero target value takes the category
-	// default. The instance tier cutoffs have already been applied.
-	rows, err := s.cfg.Query(`SELECT t.id, COALESCE(NULLIF(t.keep_days, 0), c.keep_days)
-		FROM targets t JOIN categories c ON c.id=t.category_id
-		WHERE t.keep_days>0 OR (t.keep_days=0 AND c.retention_active=1 AND c.keep_days>0)`)
+	rows, err := s.cfg.Query(`SELECT id,keep_days FROM targets WHERE keep_days>0`)
 	if err != nil {
 		return err
 	}
