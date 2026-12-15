@@ -334,3 +334,26 @@ func TestHTTPSettingsSurviveTargetEdits(t *testing.T) {
 		}
 	}
 }
+
+func TestInvalidHTTPSettingsAreRejectedBeforeSave(t *testing.T) {
+	s := bdStore(t)
+	id := bdTarget(t, s, "web", "example.org", "http", 8080)
+	for _, setting := range []string{"scheme", "path"} {
+		tg, err := s.TargetByID(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if setting == "scheme" {
+			tg.HTTPScheme = "htps"
+		} else {
+			tg.HTTPPath = "/bad%zz"
+		}
+		if err := s.UpdateTarget(tg); err == nil {
+			t.Errorf("updated invalid %s", setting)
+		}
+		tg.Slug = "new-" + setting
+		if _, err := s.CreateTarget(tg); err == nil {
+			t.Errorf("created invalid %s", setting)
+		}
+	}
+}
