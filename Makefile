@@ -55,7 +55,17 @@ STATICCHECK_VERSION ?= v0.8.1
 # judged on a newer one. Bumping this alone would have turned the job green
 # over a vulnerable build, which is worse than the red that found it. So the
 # workflows now name the patch too — see the note in ci.yml.
-AUDIT_TOOLCHAIN ?= go1.26.11
+#
+# 1.26.11 -> 1.26.12 after the Monday audit of 14 December went red on five
+# standard library advisories at once. One of them is not a denial of
+# service: GO-2026-7049 pooled an https:// proxy connection under the target
+# host, so a plain HTTP request through such a proxy could make a later
+# HTTPS request to the same host go to the proxy in the clear. The other
+# four are excessive CPU or allocation in net/http, net/http/httputil and
+# mime/multipart (GO-2026-7051, GO-2026-7052, GO-2026-7037, GO-2026-7039).
+# All five are fixed in 1.26.12 and none of them is anything this code does
+# wrong, so the fix is the toolchain and nothing else.
+AUDIT_TOOLCHAIN ?= go1.26.12
 
 LDFLAGS := -s -w -X main.Version=$(VERSION) -X main.BuildDate=$(DATE) \
            -X main.OfficialURL=$(OFFICIAL_URL) -X main.RepoURL=$(REPO_URL)
