@@ -59,18 +59,18 @@ func (s *Store) Availability(targetID, probeID int64, now time.Time) []AvailWind
 	end := now.Unix()
 	retention := s.RetentionConfig()
 	for _, w := range availWindows {
-		out = append(out, s.availWindowWithRetention(targetID, probeID, w.label, end-w.secs, end, retention))
+		out = append(out, s.availWindowWithRetention(targetID, probeID, w.label, end-w.secs, end, end, retention))
 	}
 	return out
 }
 
 func (s *Store) availWindow(targetID, probeID int64, label string, from, to int64) AvailWindow {
-	return s.availWindowWithRetention(targetID, probeID, label, from, to, s.RetentionConfig())
+	return s.availWindowWithRetention(targetID, probeID, label, from, to, time.Now().Unix(), s.RetentionConfig())
 }
 
-func (s *Store) availWindowWithRetention(targetID, probeID int64, label string, from, to int64, retention RetentionConfig) AvailWindow {
+func (s *Store) availWindowWithRetention(targetID, probeID int64, label string, from, to, now int64, retention RetentionConfig) AvailWindow {
 	a := AvailWindow{Label: label, Since: from}
-	tier := retention.coveringTier(availTable(to-from), from, to)
+	tier := retention.coveringTier(availTable(to-from), from, now)
 	table := cascade[tier].table
 	var passes, down, first int64
 	err := s.mx.QueryRow(fmt.Sprintf(
@@ -100,6 +100,7 @@ func (s *Store) availWindowWithRetention(targetID, probeID int64, label string, 
 	if passes <= 0 {
 		// Toute la fenetre etait en maintenance : le chiffre est inconnu,
 		// pas nul, et l'interface le dit.
+		a.Excluded, a.Passes, a.Down = 0, 0, 0
 		return a
 	}
 	a.Passes, a.Down, a.First = passes, down, first

@@ -303,6 +303,10 @@ func TestHistoryReadsAcrossRetentionCutoff(t *testing.T) {
 	if len(s.T) != 2 || s.Table != "roll_5m" {
 		t.Errorf("49h series read %s with %d points, want both points from roll_5m", s.Table, len(s.T))
 	}
+	past := store.availWindow(id, 1, "2d", now-6*day, now-4*day)
+	if past.Passes != 1 || past.Down != 1 {
+		t.Fatalf("historical window lost its daily bucket: %+v", past)
+	}
 	w := store.availWindow(id, 1, "7d", now-7*day, now)
 	if w.Passes != 3 || w.Down != 2 {
 		t.Errorf("7d availability counted %d passes (%d down), want 3 (2 down)", w.Passes, w.Down)
