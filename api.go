@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -1090,6 +1091,16 @@ func (a *API) categoryParamsGet(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func writeCategoryError(w http.ResponseWriter, err error) {
+	var input categoryInputError
+	if errors.As(err, &input) {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	log.Printf("category update failed: %v", err)
+	writeErr(w, http.StatusInternalServerError, "could not save category settings")
+}
+
 // categoryParamsPut stores what a category lends to its targets. Dynamic
 // binding: the values are not copied anywhere, so changing them changes what
 // every inheriting target measures, at once. The answer says how many that
@@ -1106,16 +1117,7 @@ func (a *API) categoryParamsPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.store.SetCategoryParams(id, p); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	// A category value that would make an inheriting target overrun its
-	// burst is refused before it takes effect, naming the target.
-	if bad, err := a.store.CategoryWouldBreak(id); err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	} else if bad != "" {
-		writeErr(w, 400, bad)
+		writeCategoryError(w, err)
 		return
 	}
 	go ovCache.build()
@@ -1142,7 +1144,7 @@ func (a *API) categoryReset(w http.ResponseWriter, r *http.Request) {
 	}
 	n, err := a.store.ResetToInherit(id, in.Fields)
 	if err != nil {
-		writeErr(w, 400, err.Error())
+		writeCategoryError(w, err)
 		return
 	}
 	go ovCache.build()

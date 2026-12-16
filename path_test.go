@@ -1113,18 +1113,11 @@ func TestCategoryCannotBreakItsTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A 10-second interval lent by the category would not fit that burst.
-	if err := store.SetCategoryParams(cat, TargetParams{IntervalS: 10}); err != nil {
-		t.Fatalf("storing is allowed, the check is separate: %v", err)
+	if err := store.SetCategoryParams(cat, TargetParams{IntervalS: 10}); err == nil || !strings.Contains(err.Error(), "Slow") {
+		t.Errorf("expected refusal naming Slow, got %v", err)
 	}
-	bad, err := store.CategoryWouldBreak(cat)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bad == "" {
-		t.Error("a category value that breaks a target must be reported")
-	}
-	if !strings.Contains(bad, "Slow") {
-		t.Errorf("the report must name the target: %q", bad)
+	if got := store.CategoryParams()[cat].IntervalS; got != 0 {
+		t.Errorf("rejected interval persisted: %d", got)
 	}
 	// Values a target would be refused are refused on the category too.
 	if err := checkParams(TargetParams{Packets: 500}); err == nil {
@@ -1309,5 +1302,104 @@ func TestInstanceInfoPublishesNoAddress(t *testing.T) {
 	}
 	if asnLinks("not an AS") != nil || asnLinks("") != nil {
 		t.Error("a link is only built for a real AS number")
+	}
+}
+
+func TestRejectedCategoryEditLeavesProbeSettingsAlone(t *testing.T) {
+	s, id := availStore(t)
+	target, err := s.TargetByID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := target.CategoryID
+	old := TargetParams{IntervalS: 120, KeepDays: 90}
+	if err := s.SetCategoryParams(cat, old); err != nil {
+		t.Fatal(err)
+	}
+	target.IntervalS, target.Packets, target.SpacingMs = 0, 20, 500
+	if err := s.UpdateTarget(target); err != nil {
+		t.Fatal(err)
+	}
+	gen := s.gen.Load()
+	req := httptest.NewRequest("PUT", "/", strings.NewReader(`{"interval_s":10,"keep_days":1}`))
+	req.SetPathValue("id", fmt.Sprint(cat))
+	rec := httptest.NewRecorder()
+	(&API{store: s}).categoryParamsPut(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("got %d: %s", rec.Code, rec.Body)
+	}
+	if got := s.CategoryParams()[cat]; got != old {
+		t.Errorf("failed edit persisted %+v, want %+v", got, old)
+	}
+	if s.gen.Load() != gen {
+		t.Error("rejected settings notified probes")
+	}
+	if got := mustActive(t, s)[0].IntervalS; got != 120 {
+		t.Errorf("probe now sees %ds, want 120s", got)
+	}
+}
+
+func TestBulkResetIsAtomic(t *testing.T) {
+	s, id := availStore(t)
+	tg, err := s.TargetByID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := tg.CategoryID
+	if err := s.SetCategoryParams(cat, TargetParams{IntervalS: 10}); err != nil {
+		t.Fatal(err)
+	}
+	other := *tg
+	other.Slug, other.Title, other.Packets, other.SpacingMs = "slow", "Slow", 20, 500
+	second, err := s.CreateTarget(&other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := s.gen.Load()
+	if n, err := s.ResetToInherit(cat, []string{"interval_s"}); err == nil || n != 0 {
+		t.Fatalf("reset returned %d, %v", n, err)
+	}
+	for _, i := range []int64{id, second} {
+		saved, err := s.TargetByID(i)
+		if err != nil || saved.IntervalS != 60 {
+			t.Errorf("target %d changed after failure: %+v, %v", i, saved, err)
+		}
+	}
+	if s.gen.Load() != gen {
+		t.Error("rolled-back reset notified probes")
+	}
+	if n, err := s.ResetToInherit(cat, []string{"interval_s", "packets", "spacing_ms", "timeout_ms"}); err == nil || n != 0 {
+		t.Fatalf("shipped defaults also exceed 10s: %d, %v", n, err)
+	}
+	if err := s.SetCategoryParams(cat, TargetParams{IntervalS: 120}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.ResetToInherit(cat, []string{"interval_s"}); err != nil || n != 2 {
+		t.Fatalf("valid reset returned %d, %v", n, err)
+	}
+}
+
+func TestCategoryWriteErrors(t *testing.T) {
+	s := bdStore(t)
+	api := &API{store: s}
+	if err := s.cfg.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		handle http.HandlerFunc
+		body   string
+		want   int
+	}{
+		{api.categoryParamsPut, "{}", 500},
+		{api.categoryReset, `{"fields":["interval_s"]}`, 500},
+		{api.categoryReset, `{"fields":["invalid"]}`, 400},
+	} {
+		req := httptest.NewRequest("PUT", "/", strings.NewReader(tc.body))
+		req.SetPathValue("id", "1")
+		rec := httptest.NewRecorder()
+		tc.handle(rec, req)
+		if rec.Code != tc.want || strings.Contains(rec.Body.String(), "database is closed") {
+			t.Errorf("got %d %s", rec.Code, rec.Body)
+		}
 	}
 }

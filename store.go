@@ -524,23 +524,23 @@ func (s *Store) CategoryParams() map[int64]TargetParams {
 	return out
 }
 
+// categoryInputError identifies a rejected edit, not a database failure.
+type categoryInputError struct{ error }
+
 // SetCategoryParams stores what the category lends to its targets. The
 // values are checked against the same limits as a target's own, so a
 // category cannot push a target into a state the target itself would have
 // been refused.
 func (s *Store) SetCategoryParams(id int64, p TargetParams) error {
 	if err := checkParams(p); err != nil {
-		return err
+		return categoryInputError{err}
 	}
-	_, err := s.cfg.Exec(
+	_, err := s.applyCategoryChange(id,
 		`UPDATE categories SET interval_s=?,packets=?,spacing_ms=?,timeout_ms=?,
 		        keep_days=?,trace_hours=?,loss_warn=?,loss_crit=?,lat_factor=?
 		  WHERE id=?`,
 		p.IntervalS, p.Packets, p.SpacingMs, p.TimeoutMs, p.KeepDays,
 		p.TraceHours, p.LossWarn, p.LossCrit, p.LatFactor, id)
-	if err == nil {
-		s.notifyTargets() // the probe picks up the new interval immediately
-	}
 	return err
 }
 
@@ -581,52 +581,67 @@ func (s *Store) InheritCounts(catID int64) map[string]int {
 // category parameter would change nothing and look broken.
 func (s *Store) ResetToInherit(catID int64, fields []string) (int64, error) {
 	if len(fields) == 0 {
-		return 0, fmt.Errorf("name at least one parameter to reset")
+		return 0, categoryInputError{fmt.Errorf("name at least one parameter to reset")}
 	}
 	set := make([]string, 0, len(fields))
 	for _, f := range fields {
 		col, ok := inheritableFields[f]
 		if !ok {
-			return 0, fmt.Errorf("%q is not a parameter a category can lend", f)
+			return 0, categoryInputError{fmt.Errorf("%q is not a parameter a category can lend", f)}
 		}
 		set = append(set, col+"=0")
 	}
-	res, err := s.cfg.Exec(`UPDATE targets SET `+strings.Join(set, ",")+
+	return s.applyCategoryChange(catID, `UPDATE targets SET `+strings.Join(set, ",")+
 		` WHERE category_id=? AND archived_at=0`, catID)
+}
+
+// Both changing a category and resetting target overrides can invalidate a
+// burst. Read the proposed values through the same transaction so a rejected
+// change is never visible to the probe, even briefly.
+func (s *Store) applyCategoryChange(catID int64, query string, args ...any) (int64, error) {
+	tx, err := s.cfg.Begin()
 	if err != nil {
 		return 0, err
 	}
-	n, _ := res.RowsAffected()
-	s.notifyTargets()
-	return n, nil
-}
-
-// CategoryWouldBreak reports the first target of a category that its current
-// parameters would push outside the limits — a 10-second interval lent to a
-// 20-packet target, say. It returns an empty string when all of them hold.
-func (s *Store) CategoryWouldBreak(catID int64) (string, error) {
-	rows, err := s.cfg.Query(`SELECT `+targetCols+
+	defer tx.Rollback()
+	res, err := tx.Exec(query, args...)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	params, err := scanParams(tx.QueryRow(`SELECT `+catParamCols+` FROM categories WHERE id=?`, catID).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, categoryInputError{errors.New("unknown category")}
+	}
+	if err != nil {
+		return 0, err
+	}
+	rows, err := tx.Query(`SELECT `+targetCols+
 		` FROM targets WHERE category_id=? AND archived_at=0`, catID)
 	if err != nil {
-		return "", err
+		return 0, err
 	}
-	defer rows.Close()
 	ts, err := scanTargets(rows)
+	rows.Close()
 	if err != nil {
-		return "", err
+		return 0, err
 	}
-	params := s.CategoryParams()[catID]
 	shipped := shippedParams()
 	for _, t := range ts {
-		eff := *t
-		eff.inherit(params)
-		eff.inherit(shipped)
-		if err := checkTarget(&eff); err != nil {
-			return fmt.Sprintf("these values do not work for %s (%s): %v",
-				t.Title, t.Slug, err), nil
+		t.inherit(params)
+		t.inherit(shipped)
+		if err := checkTarget(t); err != nil {
+			return 0, categoryInputError{fmt.Errorf("these values do not work for %s (%s): %w", t.Title, t.Slug, err)}
 		}
 	}
-	return "", nil
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	s.notifyTargets()
+	return n, nil
 }
 
 // inherit fills the zero fields of a target from its category. It is the
