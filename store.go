@@ -1383,6 +1383,11 @@ func checkTarget(t *Target) error {
 	if !validProto(t.Proto) {
 		return fmt.Errorf("protocol must be one of %s", strings.Join(knownProtos, ", "))
 	}
+	if t.Proto == "http" {
+		if _, err := httpURL(t); err != nil {
+			return err
+		}
+	}
 	if t.Proto == "tcp" {
 		if t.Port == 0 {
 			if _, p, err := net.SplitHostPort(t.Host); err == nil {

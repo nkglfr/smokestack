@@ -922,12 +922,14 @@ func (a *API) targetsPatch(w http.ResponseWriter, r *http.Request) {
 		// de ceux qui l'ont mise dans un ticket.
 		Slug *string `json:"slug"`
 		// Seuils propres a la cible. 0 remet la valeur de l'instance.
-		LossWarn  *float64 `json:"loss_warn"`
-		LossCrit  *float64 `json:"loss_crit"`
-		LatFactor *float64 `json:"lat_factor"`
-		CertOff   *bool    `json:"cert_off"`
-		DNSName   *string  `json:"dns_name"`
-		DNSType   *string  `json:"dns_type"`
+		LossWarn   *float64 `json:"loss_warn"`
+		LossCrit   *float64 `json:"loss_crit"`
+		LatFactor  *float64 `json:"lat_factor"`
+		CertOff    *bool    `json:"cert_off"`
+		DNSName    *string  `json:"dns_name"`
+		DNSType    *string  `json:"dns_type"`
+		HTTPPath   *string  `json:"http_path"`
+		HTTPScheme *string  `json:"http_scheme"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, 400, err.Error())
@@ -943,6 +945,8 @@ func (a *API) targetsPatch(w http.ResponseWriter, r *http.Request) {
 	set(&t.Proto, in.Proto)
 	set(&t.DNSName, in.DNSName)
 	set(&t.DNSType, in.DNSType)
+	set(&t.HTTPPath, in.HTTPPath)
+	set(&t.HTTPScheme, in.HTTPScheme)
 	if in.Slug != nil {
 		want := slugify(*in.Slug)
 		if want == "" {
