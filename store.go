@@ -1945,11 +1945,16 @@ func (s *Store) purgePerTarget(now int64) error {
 	var list []lim
 	for rows.Next() {
 		var l lim
-		if rows.Scan(&l.id, &l.days) == nil {
-			list = append(list, l)
+		if err := rows.Scan(&l.id, &l.days); err != nil {
+			rows.Close()
+			return err
 		}
+		list = append(list, l)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
 	for _, l := range list {
 		cut := now - int64(l.days)*86400
 		for _, tbl := range []string{"samples", "roll_1m", "roll_5m", "roll_1h", "roll_1d"} {
@@ -1958,7 +1963,9 @@ func (s *Store) purgePerTarget(now int64) error {
 				return err
 			}
 		}
-		s.mxw.Exec(`DELETE FROM traceroutes WHERE target_id=? AND ts < ?`, l.id, cut)
+		if _, err := s.mxw.Exec(`DELETE FROM traceroutes WHERE target_id=? AND ts < ?`, l.id, cut); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -158,3 +158,16 @@ func TestStatusWindowFollowsInterval(t *testing.T) {
 		}
 	}
 }
+
+func TestTargetPurgeReportsTraceDeleteError(t *testing.T) {
+	s, id := availStore(t)
+	if _, err := s.cfg.Exec("UPDATE targets SET keep_days=1 WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.mxw.Exec("DROP TABLE traceroutes"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.purgePerTarget(time.Now().Unix()); err == nil {
+		t.Fatal("purge ignored failed traceroute deletion")
+	}
+}
