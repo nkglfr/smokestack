@@ -100,7 +100,7 @@ func (p *Prober) runNTP(t *Target) ([]float64, string) {
 		if _, err := c.Write(req); err != nil {
 			lastErr = udpEchoError(err, port)
 			if i < t.Packets-1 {
-				time.Sleep(spacing)
+				time.Sleep(spacing - time.Since(start))
 			}
 			continue
 		}
@@ -132,7 +132,7 @@ func (p *Prober) runNTP(t *Target) ([]float64, string) {
 			break
 		}
 		if i < t.Packets-1 {
-			time.Sleep(spacing)
+			time.Sleep(spacing - time.Since(start))
 		}
 	}
 	if len(out) == 0 {

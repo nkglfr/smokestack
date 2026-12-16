@@ -79,11 +79,18 @@ func adviseTarget(t *Target, st passStats, addrCount int) advice {
 	if st.Sent > 0 {
 		a.LossPct = float64(st.Lost) * 100 / float64(st.Sent)
 	}
-	burst := t.Packets*t.SpacingMs + t.TimeoutMs
+	burst := t.burstMillis()
 	gentle := map[string]any{"packets": 10, "spacing_ms": 300}
 
 	// The burst crowding its interval is worth saying whatever the loss is.
-	if t.IntervalS > 0 && float64(burst) > 0.6*float64(t.IntervalS)*1000 {
+	if t.IntervalS > 0 && burst > 750*t.IntervalS {
+		// An existing target may predate protocol-aware validation.
+		a.Suggestions = append(a.Suggestions, suggestion{
+			Label: "Increase the interval",
+			Why:   fmt.Sprintf("a pass may take %.1f s when requests time out and skip the next check. Existing targets keep running. Increase the interval before saving changes", float64(burst)/1000),
+			Patch: map[string]any{"interval_s": (burst + 749) / 750},
+		})
+	} else if t.IntervalS > 0 && float64(burst) > 0.6*float64(t.IntervalS)*1000 {
 		a.Suggestions = append(a.Suggestions, suggestion{
 			Label: "Shorten the burst",
 			Why: fmt.Sprintf("the burst lasts %.1f s of a %d s interval, leaving little room; "+
@@ -178,5 +185,7 @@ func (a *API) targetAdvice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	addrs := a.store.TargetAddresses(now - 24*3600)[id]
+	t.inherit(a.store.CategoryParams()[t.CategoryID])
+	t.inherit(shippedParams())
 	writeJSON(w, adviseTarget(t, st, len(addrs)))
 }
