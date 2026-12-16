@@ -56,9 +56,10 @@ type TracerouteConfig struct {
 }
 
 type inflight struct {
-	mu   sync.Mutex
-	rtts []float64
-	done bool
+	mu      sync.Mutex
+	rtts    []float64
+	timeout time.Duration
+	done    bool
 }
 
 type Prober struct {
@@ -70,9 +71,10 @@ type Prober struct {
 	id       uint16
 	kernelTS bool
 
-	mu      sync.Mutex
-	seq     uint16
-	pending map[uint16]*inflight
+	mu                  sync.Mutex
+	seq                 uint16
+	sequenceExhaustions uint64
+	pending             map[uint16]*inflight
 	// sentAt keeps the send time of each sequence number on our side. The
 	// time also travels in the packet, but a reply is not required to echo
 	// the payload, and several home routers and CPE reply with a truncated
@@ -233,13 +235,26 @@ func (p *Prober) readLoop(conn net.PacketConn, v6 bool) {
 	}
 }
 
-func (p *Prober) nextSeq(fl *inflight) uint16 {
+func (p *Prober) nextSeq(fl *inflight) (uint16, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	// Reserve each sequence until its pass releases it. On wraparound a
+	// newer pass must neither replace an old one nor be freed by it.
+	if len(p.pending) == 1<<16 {
+		p.sequenceExhaustions++
+		// Log the first miss and powers of two so an overloaded probe stays quiet.
+		if n := p.sequenceExhaustions; n&(n-1) == 0 {
+			log.Printf("probe: ICMP sequences exhausted (%d allocation failures)", n)
+		}
+		return 0, false
+	}
 	p.seq++
+	for p.pending[p.seq] != nil {
+		p.seq++
+	}
 	p.pending[p.seq] = fl
 	p.sentAt[p.seq] = time.Now().UnixNano()
-	return p.seq
+	return p.seq, true
 }
 
 func (p *Prober) release(seqs []uint16) {
@@ -260,9 +275,14 @@ func (p *Prober) handleReply(b []byte, reply byte, now int64) bool {
 	}
 	seq := binary.BigEndian.Uint16(b[6:8])
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	fl, sent := p.pending[seq], p.sentAt[seq]
-	p.mu.Unlock()
-	if fl == nil {
+	if fl == nil || sent <= 0 {
+		return false
+	}
+	// Only our own send time determines whether the reply arrived in time.
+	age := time.Duration(now - sent)
+	if age < 0 || age > 60*time.Second || (fl.timeout > 0 && age > fl.timeout) {
 		return false
 	}
 	// The echoed timestamp is used when it is there and plausible; our own
@@ -273,18 +293,16 @@ func (p *Prober) handleReply(b []byte, reply byte, now int64) bool {
 			sent = ts
 		}
 	}
-	if sent <= 0 {
-		return false
-	}
-	rtt := float64(now-sent) / 1000 // microseconds
-	if rtt < 0 || rtt > 60_000_000 {
-		return false
-	}
+	elapsed := time.Duration(now - sent)
 	fl.mu.Lock()
-	if !fl.done {
-		fl.rtts = append(fl.rtts, rtt)
+	defer fl.mu.Unlock()
+	if fl.done {
+		return false
 	}
-	fl.mu.Unlock()
+	// Consume the send time once, even when a router repeats the payload.
+	// Keep pending reserved until release so a duplicate cannot mask loss.
+	delete(p.sentAt, seq)
+	fl.rtts = append(fl.rtts, float64(elapsed)/1000) // microseconds
 	return true
 }
 
@@ -450,13 +468,16 @@ func (p *Prober) runICMP(t *Target) ([]float64, string) {
 		return nil, fmt.Sprintf("IPv%d is not available on this probe", map[bool]int{true: 6, false: 4}[v6])
 	}
 	addr := &net.IPAddr{IP: ip}
-	fl := &inflight{}
+	fl := &inflight{timeout: time.Duration(t.TimeoutMs) * time.Millisecond}
 	seqs := make([]uint16, 0, t.Packets)
 	defer func() { p.release(seqs) }()
 
 	spacing := time.Duration(t.SpacingMs) * time.Millisecond
 	for i := 0; i < t.Packets; i++ {
-		seq := p.nextSeq(fl)
+		seq, ok := p.nextSeq(fl)
+		if !ok {
+			return nil, "probe could not send ICMP request"
+		}
 		seqs = append(seqs, seq)
 		pkt := echoRequest(v6, p.id, seq)
 		stamp(pkt, v6)
@@ -467,7 +488,7 @@ func (p *Prober) runICMP(t *Target) ([]float64, string) {
 			time.Sleep(spacing)
 		}
 	}
-	time.Sleep(time.Duration(t.TimeoutMs) * time.Millisecond)
+	time.Sleep(fl.timeout)
 
 	fl.mu.Lock()
 	fl.done = true
