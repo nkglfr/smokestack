@@ -268,3 +268,47 @@ func TestPurgeFollowsTheSetting(t *testing.T) {
 		t.Errorf("after a 30-day retention: %d rows left, want 2", got)
 	}
 }
+
+// A partially purged tier is not empty. Falling back only on an empty
+// result silently drops the older part of the requested window.
+func TestHistoryReadsAcrossRetentionCutoff(t *testing.T) {
+	store, id := availStore(t)
+	if err := store.SetRetention(RetentionConfig{Samples: 1, Roll1m: 1, Roll5m: 3, Roll1h: 3}); err != nil {
+		t.Fatal(err)
+	}
+	const day = 86400
+	now := time.Now().Unix()
+	for _, age := range []int64{5 * day, 2 * day, 3600} {
+		m := Measurement{TargetID: id, ProbeID: 1, TS: now - age, Sent: 1, Lost: 1}
+		if age == 3600 {
+			m.Lost = 0
+			m.RTTus = []float64{1000}
+		}
+		if err := store.Record(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 1; i < len(cascade); i++ {
+		if err := store.RollupRange(cascade[i-1].table, cascade[i].table, cascade[i].secs, now-6*day, now+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Purge(now); err != nil {
+		t.Fatal(err)
+	}
+	s, err := store.Series(id, 1, now-2*day-3600, now, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.T) != 2 || s.Table != "roll_5m" {
+		t.Errorf("49h series read %s with %d points, want both points from roll_5m", s.Table, len(s.T))
+	}
+	past := store.availWindow(id, 1, "2d", now-6*day, now-4*day)
+	if past.Passes != 1 || past.Down != 1 {
+		t.Fatalf("historical window lost its daily bucket: %+v", past)
+	}
+	w := store.availWindow(id, 1, "7d", now-7*day, now)
+	if w.Passes != 3 || w.Down != 2 {
+		t.Errorf("7d availability counted %d passes (%d down), want 3 (2 down)", w.Passes, w.Down)
+	}
+}
