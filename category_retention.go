@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -36,13 +37,27 @@ type categoryPlan struct {
 	Targets int               `json:"targets"`
 	Changes []RetentionChange `json:"changes"`
 	Token   string            `json:"token,omitempty"`
+	// Set on apply only, for the audit entry.
+	Enrolled int64 `json:"-"`
+	Replay   bool  `json:"-"`
+}
+
+// categoryScope is what an approval covers. Row counts are left out: they
+// move with the clock, so signing them would refuse an apply on a busy
+// instance while the operator is still reading the preview.
+type categoryScope struct {
+	Category int64    `json:"category"`
+	Targets  []int64  `json:"targets"`
+	Days     int      `json:"days"`
+	Tiers    []string `json:"tiers"`
 }
 
 var errPreview = errors.New("retention preview missing, expired or changed; preview again")
 
 // Only count losses beyond instance expiry. The daily tier is shown even
 // when the estimate is zero, since it cannot be rebuilt from expired data.
-func (s *Store) planCategory(tx *sql.Tx, id, now int64) (categoryPlan, string, error) {
+// Counts are for the preview only; an apply checks the scope alone.
+func (s *Store) planCategory(tx *sql.Tx, id, now int64, withRows bool) (categoryPlan, string, error) {
 	var p categoryPlan
 	if err := tx.QueryRow("SELECT keep_days FROM categories WHERE id=?", id).Scan(&p.Days); err != nil {
 		return p, "", err
@@ -68,6 +83,7 @@ func (s *Store) planCategory(tx *sql.Tx, id, now int64) (categoryPlan, string, e
 		return p, "", err
 	}
 	p.Targets = len(ids)
+	scope := categoryScope{Category: id, Targets: ids, Days: p.Days}
 	cur := s.RetentionConfig().Days()
 	cut := now - int64(p.Days)*86400
 	for i := 0; i <= len(retentionTiers); i++ {
@@ -78,26 +94,47 @@ func (s *Store) planCategory(tx *sql.Tx, id, now int64) (categoryPlan, string, e
 		ch := RetentionChange{Table: table, From: humanDays(days), To: humanDays(days)}
 		if days == 0 || days > p.Days {
 			ch.To = humanDays(p.Days)
-			q := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE target_id=? AND %s < ?", table, col)
-			if days != 0 {
-				q += " AND " + col + " >= ?"
-			}
-			for _, tid := range ids {
-				args := []any{tid, cut}
-				if days != 0 {
-					args = append(args, now-int64(days)*86400)
-				}
-				var n int64
-				if err := s.mx.QueryRow(q, args...).Scan(&n); err != nil {
+			if withRows {
+				n, err := s.countAtRisk(table, col, ids, cut, days, now)
+				if err != nil {
 					return p, "", err
 				}
-				ch.Rows += n
+				ch.Rows = n
 			}
 		}
+		scope.Tiers = append(scope.Tiers, table+":"+ch.From+">"+ch.To)
 		p.Changes = append(p.Changes, ch)
 	}
-	data, err := json.Marshal([]any{id, ids, p})
+	data, err := json.Marshal(scope)
 	return p, hashToken(string(data)), err
+}
+
+// countAtRisk counts the rows of one tier that the category limit would
+// remove beyond instance expiry, for all pending targets at once. The IDs
+// go in batches so a large category stays under SQLite's variable limit.
+func (s *Store) countAtRisk(table, col string, ids []int64, cut int64, days int, now int64) (int64, error) {
+	const batch = 500
+	var total int64
+	for start := 0; start < len(ids); start += batch {
+		end := min(start+batch, len(ids))
+		args := make([]any, 0, end-start+2)
+		for _, tid := range ids[start:end] {
+			args = append(args, tid)
+		}
+		q := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE target_id IN (?%s) AND %s < ?",
+			table, strings.Repeat(",?", end-start-1), col)
+		args = append(args, cut)
+		if days != 0 {
+			q += " AND " + col + " >= ?"
+			args = append(args, now-int64(days)*86400)
+		}
+		var n int64
+		if err := s.mx.QueryRow(q, args...).Scan(&n); err != nil {
+			return 0, err
+		}
+		total += n
+	}
+	return total, nil
 }
 
 // The last preview is valid for ten minutes. Recheck the scope and row
@@ -117,11 +154,15 @@ func (s *Store) categoryRetention(id, now int64, token string) (categoryPlan, er
 		if errors.Is(err, sql.ErrNoRows) {
 			return p, errPreview
 		}
-		if err != nil || applied {
+		if err != nil {
 			return p, err
 		}
+		if applied {
+			p.Replay = true
+			return p, nil
+		}
 	}
-	p, digest, err := s.planCategory(tx, id, now)
+	p, digest, err := s.planCategory(tx, id, now, token == "")
 	if err != nil {
 		return p, err
 	}
@@ -133,8 +174,12 @@ func (s *Store) categoryRetention(id, now int64, token string) (categoryPlan, er
 		if digest != want {
 			return p, errPreview
 		}
-		_, err = tx.Exec(`UPDATE targets SET retention_active=1 WHERE category_id=?
+		var res sql.Result
+		res, err = tx.Exec(`UPDATE targets SET retention_active=1 WHERE category_id=?
    AND archived_at=0 AND keep_days=0 AND retention_active=0`, id)
+		if err == nil {
+			p.Enrolled, err = res.RowsAffected()
+		}
 		if err == nil {
 			_, err = tx.Exec("UPDATE category_previews SET applied=1 WHERE category_id=?", id)
 		}
@@ -175,9 +220,13 @@ func (a *API) categoryRetention(w http.ResponseWriter, r *http.Request, u *User)
 	}
 	cachePrivate(w)
 	if in.Token != "" {
-		if p.Targets > 0 {
-			a.store.Audit(u, clientIP(r), "retention_apply", "category", r.PathValue("id"))
+		// Every apply is recorded, including a replay and one that enrols
+		// nothing, so the log shows each approval that was attempted.
+		ref := fmt.Sprintf("%d (%d targets)", id, p.Enrolled)
+		if p.Replay {
+			ref = fmt.Sprintf("%d (replay, 0 targets)", id)
 		}
+		a.store.Audit(u, clientIP(r), "retention_apply", "category", ref)
 		writeJSON(w, map[string]bool{"ok": true})
 		return
 	}

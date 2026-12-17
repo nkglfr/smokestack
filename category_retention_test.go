@@ -155,15 +155,44 @@ func TestCategoryRetentionAPI(t *testing.T) {
 		}
 		return fmt.Sprintf(`{"token":%q}`, p.Token)
 	}
+	// Rows that age past the cut between preview and apply change the
+	// counts, not the scope, so the approval still holds.
 	body := preview()
 	if _, err := s.mxw.Exec("INSERT INTO traceroutes(target_id,probe_id,ts,kind) VALUES(?,1,?,'manual')", tid, time.Now().Unix()-30*86400); err != nil {
 		t.Fatal(err)
 	}
-	call("PUT", url, body, true, 409)
-	body = preview()
 	call("PUT", url, body, false, 401)
 	call("PUT", url, body, true, 200)
 	call("PUT", url, body, true, 200)
+	// A changed duration is a changed scope.
+	body = preview()
+	if err := s.SetCategoryParams(id, TargetParams{KeepDays: 14}); err != nil {
+		t.Fatal(err)
+	}
+	call("PUT", url, body, true, 409)
+	body = preview()
+	call("PUT", url, body, true, 200)
+	rows, err := s.cfg.Query("SELECT entity_id FROM audit_log WHERE action='retention_apply' ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var ref string
+		if err := rows.Scan(&ref); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, ref)
+	}
+	want := []string{
+		fmt.Sprintf("%d (1 targets)", id),
+		fmt.Sprintf("%d (replay, 0 targets)", id),
+		fmt.Sprintf("%d (1 targets)", id),
+	}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("audit entries %q, want %q", got, want)
+	}
 }
 
 func TestCategoryRetentionRechecksBeforePurge(t *testing.T) {
