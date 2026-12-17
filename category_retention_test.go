@@ -195,6 +195,32 @@ func TestCategoryRetentionAPI(t *testing.T) {
 	}
 }
 
+func TestExplicitRetentionSurvivesArchive(t *testing.T) {
+	s, tid := availStore(t)
+	tg, err := s.TargetByID(tid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tg.KeepDays = 7
+	if err = s.UpdateTarget(tg); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	if _, err = s.mxw.Exec("INSERT INTO traceroutes(target_id,probe_id,ts,kind) VALUES(?,1,?,'manual')", tid, now-30*86400); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ArchiveTarget(tid); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.purgePerTarget(now); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err = s.mx.QueryRow("SELECT COUNT(*) FROM traceroutes WHERE target_id=?", tid).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("archived target kept %d traces past its own limit: %v", n, err)
+	}
+}
+
 func TestCategoryRetentionRechecksBeforePurge(t *testing.T) {
 	s, tid := availStore(t)
 	tg, err := s.TargetByID(tid)

@@ -1972,10 +1972,12 @@ func (s *Store) Purge(now int64) error {
 	return s.purgePerTarget(now)
 }
 
+// A target's own limit applies whether or not it is archived, as it always
+// has. Category limits apply only to live targets that were approved.
 const targetRetentionQuery = `SELECT t.id, CASE WHEN t.keep_days > 0 THEN t.keep_days ELSE c.keep_days END
-		FROM targets t JOIN categories c ON c.id=t.category_id
-		WHERE t.archived_at=0 AND (t.keep_days>0 OR
-			(t.keep_days=0 AND t.retention_active=1 AND c.keep_days BETWEEN 1 AND 3650))`
+		FROM targets t LEFT JOIN categories c ON c.id=t.category_id
+		WHERE (t.keep_days>0 OR (t.archived_at=0 AND t.keep_days=0
+			AND t.retention_active=1 AND c.keep_days BETWEEN 1 AND 3650))`
 
 func (s *Store) purgePerTarget(now int64) error {
 	rows, err := s.cfg.Query(targetRetentionQuery)
