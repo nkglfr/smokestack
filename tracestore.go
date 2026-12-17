@@ -277,9 +277,11 @@ func (s *Store) TraceroutesOf(targetID, probeID int64, kinds []string, limit int
 	return out, rows.Err()
 }
 
+const traceRetentionDays = 90
+
 // PurgeTraceroutes keeps 90 days of history.
 func (s *Store) PurgeTraceroutes(now int64) {
-	s.mxw.Exec(`DELETE FROM traceroutes WHERE ts < ?`, now-90*86400)
+	s.mxw.Exec(`DELETE FROM traceroutes WHERE ts < ?`, now-traceRetentionDays*86400)
 }
 
 // ------------------------------------------------------ manual requests

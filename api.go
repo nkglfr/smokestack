@@ -144,6 +144,8 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /api/v1/admin/categories/{id}", a.auth(a.categoriesPatch))
 	mux.HandleFunc("GET /api/v1/admin/categories/{id}/params", a.auth(a.categoryParamsGet))
 	mux.HandleFunc("PUT /api/v1/admin/categories/{id}/params", a.auth(a.categoryParamsPut))
+	mux.HandleFunc("POST /api/v1/admin/categories/{id}/retention/preview", a.need(RoleAdmin, a.categoryRetention))
+	mux.HandleFunc("PUT /api/v1/admin/categories/{id}/retention", a.need(RoleAdmin, a.categoryRetention))
 	mux.HandleFunc("POST /api/v1/admin/categories/{id}/reset", a.auth(a.categoryReset))
 	mux.HandleFunc("POST /api/v1/admin/categories/{id}/move", a.auth(a.categoriesMove))
 	mux.HandleFunc("DELETE /api/v1/admin/categories/{id}", a.auth(a.categoriesDelete))
