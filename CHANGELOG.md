@@ -2,6 +2,56 @@
 
 Versions are published as signed releases; servers with automatic updates install the newest one directly, whatever versions came in between. The release workflow reads a section straight out of this file and publishes it as the release notes, so how an entry is written matters — see [DEPLOY.md § 6](DEPLOY.md#6-publishing-your-own-releases).
 
+## 0.8.8
+
+**A corrective release, and the one that carries the standard library fix.** No new capability. Eight changes: the toolchain the binaries are compiled with, three routes by which measurements could be deleted without anyone having decided to delete them, two defects in what the back-office saved, and two corrections that change what gets measured and are announced as such below — a repeated ICMP reply no longer hides a lost packet, and the burst budget now describes what each protocol actually does. Seven of the eight came from outside, from `mhmtkcn`, reviewed and merged as a series.
+
+- **The binaries are built with `go1.26.12`, which fixes five standard library advisories.**
+
+  0.8.7 was built with `go1.26.11`, and the Monday audit of 14 December went red on five advisories in that standard library, all of them reachable from code that ships here. Four are excessive CPU or allocation in `net/http`, `net/http/httputil` and `mime/multipart` (GO-2026-7051, GO-2026-7052, GO-2026-7037, GO-2026-7039), reached from the HTTP probe, the federation client, the updater and the alert webhooks — and an instance serves its own back-office and API over the same library. The fifth, GO-2026-7049, is not a denial of service: an `https://` proxy connection was pooled under the target host's address, so a plain HTTP request sent through such a proxy could make a later HTTPS request to the same host leave unencrypted. An instance that sets no `https://` proxy is not exposed to that one.
+
+  Nothing in smokestack causes any of the five and nothing in it can work around them: the fix is the toolchain, so it takes a release to reach anything. The CI workflow, the release workflow and the audit pin in the Makefile all name the patch and move together, because bumping the audit's own pin alone would turn the job green over a binary still built on the affected version. **This is the reason this version exists**; if you run with automatic updates, it arrives on its own.
+
+- **A category's *Keep measurements for* no longer deletes anything until an administrator has approved a counted preview.**
+
+  The inheritance has been documented since 0.8.5 and never worked: `Target.inherit` filled a zero `keep_days` from the category, so the value was accepted, displayed and inherited everywhere except in the purge, which only ever read `targets.keep_days > 0`. Repairing that alone would have meant an instance deleting history the first time it upgraded, on numbers nobody had ever consented to enforce, irreversibly and with nobody watching — the default instance policy keeps the daily tier for ever, and `RollupBackfill` only ever rebuilds coarse buckets from fine ones, so a seven-day category value does not shorten history a little, it removes the daily aggregates of every previous year.
+
+  So retention is now the one inheritable parameter that is applied rather than merely set. An administrator saves a duration, asks for a preview — `POST /api/v1/admin/categories/{id}/retention/preview` — and gets the pending targets and the rows at risk per tier, `roll_1d` and traceroutes included, counting only what the instance policy was still keeping. Approving it, `PUT {"token":"…"}` to the same path without `/preview`, enrols exactly the targets the preview listed. The token covers the scope — the category, those target ids, the duration and each tier's from/to — and deliberately not the row counts, which move with the clock while the operator is reading; a 409 means the scope itself changed and asks for a new preview. Only the latest preview counts, for ten minutes. Replaying an applied token enrols nobody, and every apply is written to the audit log, replays and empty applies included.
+
+  What this protects, in order of how easily it used to happen: **saving the category form no longer activates anything**, so declarative tooling that re-sends the whole parameters object on every run — which is what the API keys in this project exist for — cannot start a purge on its hundredth run any more than on its first; **changing the duration revokes the approval**, as do a move, an archive and a restore, so a target dropped into another category by one dropdown keeps its past until someone approves it there; and **archived targets are outside category retention entirely**, because archived history exists to outlive the target.
+
+  Two things that are unchanged and worth stating plainly. **A target's own explicit limit still applies after it is archived**, exactly as it always has — only the inherited kind stops at archiving. And instance-wide expiry is untouched: this is about the second route to deletion, not the first.
+
+- **A purge that fails now says so instead of carrying on quietly.**
+
+  A failed scan, an error while iterating the rows and a failed traceroute delete used to be skipped so the purge could continue; each now returns an error naming the target. One bad row therefore stops the rest of that run, which is the deliberate direction: a purge that silently half-ran is worse than one that stops and is seen, and the next run follows six hours later.
+
+- **A category edit that cannot be applied is rolled back before the probes are told about it.**
+
+  `SetCategoryParams` wrote the row and notified the probes immediately, and the handler validated the affected targets afterwards and returned 400 — over a change that had already taken effect, with nothing rolling it back and the probes already measuring on it. `ResetToInherit` never validated at all. The write and the validation of every affected target now happen in one transaction, the probes are notified after the commit, and the two kinds of failure are told apart: 400 for a change the operator can fix, 500 with the details in the server log for a database that was not available.
+
+  One consequence of this and the burst entry below arriving together: **saving a category that was accepted before this version can now be refused**, naming the inheriting target whose burst no longer fits its interval. That is the two changes working as intended rather than a regression.
+
+- **Each ICMP reply is counted once, and each packet is timed against its own deadline.**
+
+  A repeated reply — a duplicate from the network, or a late answer to an earlier packet — could be counted as the reply to a packet that was in fact lost, so a pass could report less loss than it suffered. Each sequence number is now reserved until the pass ends and answered once, which is what the DNS probe has always done with its pending map; ICMP was the one protocol without that protection. The deadline is taken from the local send time, while a plausible echoed timestamp can still supply the round trip. Sequence exhaustion is now counted and logged on the probe, with the pass reporting that it could not send, rather than appearing in a target's reason field where it reads as something about the target.
+
+  **This changes the shape of published history on targets with long bursts.** A reply to the first packet of a pass now has `timeout` to arrive rather than `timeout + (packets − 1) × spacing`, so late replies that used to be counted no longer are, and such targets will show slightly more loss from this version on. The correction is the point — the old figure was understating loss, which is the worst direction for a latency tool to be wrong in — but a step in a long-running graph is not a change in the path.
+
+- **The burst budget now describes the protocol it is checking.**
+
+  `packets × spacing + timeout` describes ICMP and DNS, which put a burst in flight and then wait once. TCP, UDP echo, NTP, HTTP and SSH wait for each answer before sending the next request, so a timeout can be spent on every one of them and the worst case is `(packets − 1) × max(spacing, timeout) + timeout`. Three of those five protocols arrived in 0.8.6 and inherited the serial loop without the formula being revisited, so a target well inside the published rule could overrun its interval and skip checks exactly while it was down, which is the moment the measurement matters most. Ten packets spaced by 200 ms with a 3 s timeout cost 5 s on ICMP and 30 s on TCP.
+
+  Spacing is now a minimum between starts rather than a sleep that a timeout could swallow, and the advice panel computes on a target whose inherited fields have been filled, so it no longer advises about parameters the target does not use. **Existing targets keep running**: the check runs on write, so nothing already configured is refused or edited on your behalf, and the *Increase the interval* suggestion is the migration path and says so. The interval field in the back-office and the documentation now carry both formulas.
+
+- **Graphs and availability windows follow the configured retention instead of the defaults compiled into the binary.**
+
+  Retention became configurable in 0.8.5 and the tier chosen for a graph kept reading the compiled-in values. Worse, a coarser tier was only tried when a finer one came back empty, and a partially purged tier that still holds recent rows is not empty — so the older part of a window was silently dropped rather than drawn from the tier that still covers it, and availability never walked at all. The age of a window is now measured against the clock rather than against the window's own end, so one that finished in the past — two days ending four days ago — resolves correctly.
+
+- **Editing an HTTP target saves its path and scheme.**
+
+  0.8.6 added `http_path` and `http_scheme` to the schema, to target creation and to the statement lists, and not to the PATCH body, so editing an HTTP target dropped both silently. Each supplied field is now saved, omitted fields are preserved, and an empty string restores the default. Creation and editing also parse the URL with the probe's own parser, so a misspelled scheme or an invalid path is refused at the edit rather than surfacing as a failing target at the next pass.
+
 ## 0.8.7
 
 **A maintenance release, published for one reason: the container image.** No new capability, no change to any measurement. If you install natively, the only thing in here for you is the SQLite engine; if you run the container, the image published with 0.8.6 carries three fixed advisories and this one does not.
