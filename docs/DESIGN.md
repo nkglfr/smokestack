@@ -632,8 +632,28 @@ real limit is the burst fitting in the interval. Two things follow from a free
 interval and are easy to miss: the "current" status window must follow the
 interval rather than sit at 15 minutes, and the aggregation tiers stay as they
 are, since rollups are keyed by bucket and not by pass. Retention can also be
-set per target, tighter than the instance tiers, which is the only sensible
-place for that decision.
+set per target, tighter than the instance tiers. Explicit limits take
+precedence over category limits. An archived target keeps its own limit
+but leaves category retention. Instance-wide expiry still applies.
+
+Saving category parameters never activates deletion. As an admin, save
+a positive `keep_days`, then POST to
+`/api/v1/admin/categories/{id}/retention/preview`. Review the number of
+pending targets and additional rows at risk for every tier, including
+`roll_1d` and traceroutes. Daily history cannot be rebuilt after its sources
+expire. To approve, PUT `{"token":"<preview token>"}` to
+`/api/v1/admin/categories/{id}/retention`. Only the latest preview is valid,
+for ten minutes. The token covers the scope (category, pending targets,
+duration and the from/to of each tier), not the row counts, which move with
+the clock and are an estimate. A 409 means the scope changed and requires a
+new preview. Replaying an applied token cannot enrol more targets. Every
+apply is written to the audit log with the number of targets it enrolled,
+replays and empty applies included. The next purge enforces the limit.
+
+Changing the category duration revokes approval. Replaying the same
+parameters preserves it. New, moved, restored and newly inheriting targets
+wait for explicit approval so a category move cannot discard their history.
+Setting the category duration to zero stops category-level expiry.
 
 **Safeguard on targets.** Creating a target is refused if its burst does not
 fit in its interval: `packets × spacing_ms + timeout_ms` must stay below 75 %

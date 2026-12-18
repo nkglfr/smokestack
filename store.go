@@ -299,6 +299,10 @@ func OpenStore(dir string) (*Store, error) {
 	} {
 		addColumn(cfg, "categories", c)
 	}
+	addColumn(cfg, "targets", "retention_active INTEGER NOT NULL DEFAULT 0")
+	if _, err := cfg.Exec(categoryRetentionSchema); err != nil {
+		return nil, fmt.Errorf("category retention: %w", err)
+	}
 	// Where a probe measures from, in two columns rather than one. seen_address
 	// is what the service observes when the probe connects, which is right
 	// without anyone filling anything in; address is what the operator states,
@@ -1968,44 +1972,77 @@ func (s *Store) Purge(now int64) error {
 	return s.purgePerTarget(now)
 }
 
-// purgePerTarget applies the retention a target asked for, tighter than the
-// instance tiers: a test target has no business keeping ten years of daily
-// aggregates, and nothing else should decide that for the operator.
+// A target's own limit applies whether or not it is archived, as it always
+// has. Category limits apply only to live targets that were approved.
+const targetRetentionQuery = `SELECT t.id, CASE WHEN t.keep_days > 0 THEN t.keep_days ELSE c.keep_days END
+		FROM targets t LEFT JOIN categories c ON c.id=t.category_id
+		WHERE (t.keep_days>0 OR (t.archived_at=0 AND t.keep_days=0
+			AND t.retention_active=1 AND c.keep_days BETWEEN 1 AND 3650))`
+
 func (s *Store) purgePerTarget(now int64) error {
-	rows, err := s.cfg.Query(`SELECT id,keep_days FROM targets WHERE keep_days>0`)
+	rows, err := s.cfg.Query(targetRetentionQuery)
 	if err != nil {
 		return err
 	}
-	type lim struct {
-		id   int64
-		days int
-	}
-	var list []lim
+	var ids []int64
 	for rows.Next() {
-		var l lim
-		if err := rows.Scan(&l.id, &l.days); err != nil {
+		var id int64
+		var days int
+		if err := rows.Scan(&id, &days); err != nil {
 			rows.Close()
 			return err
 		}
-		list = append(list, l)
+		ids = append(ids, id)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for _, l := range list {
-		cut := now - int64(l.days)*86400
-		for _, tbl := range []string{"samples", "roll_1m", "roll_5m", "roll_1h", "roll_1d"} {
-			if _, err := s.mxw.Exec(fmt.Sprintf(
-				`DELETE FROM %s WHERE target_id=? AND bucket < ?`, tbl), l.id, cut); err != nil {
-				return err
-			}
-		}
-		if _, err := s.mxw.Exec(`DELETE FROM traceroutes WHERE target_id=? AND ts < ?`, l.id, cut); err != nil {
+	for _, id := range ids {
+		if err := s.purgeTargetHistory(id, now); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// Config and measurements live in separate databases. Reserve the config
+// writer for one target at a time so an archive or move cannot race a
+// deletion based on an earlier scan. Readers can continue in WAL mode.
+func (s *Store) purgeTargetHistory(id, now int64) error {
+	ctx := context.Background()
+	conn, err := s.cfg.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	defer conn.ExecContext(ctx, "ROLLBACK")
+	var days int
+	err = conn.QueryRowContext(ctx, targetRetentionQuery+" AND t.id=?", id).Scan(&id, &days)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	tx, err := s.mxw.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	cut := now - int64(days)*86400
+	for _, tbl := range retentionTiers {
+		if _, err := tx.Exec(fmt.Sprintf("DELETE FROM %s WHERE target_id=? AND bucket < ?", tbl), id, cut); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("DELETE FROM traceroutes WHERE target_id=? AND ts < ?", id, cut); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // --------------------------------------------------------------- lecture

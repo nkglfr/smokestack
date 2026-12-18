@@ -196,6 +196,9 @@ async function viewTargets(m){
           that leaves the field empty. Changing it changes what those targets measure, at once —
           the count next to each field is how many that is right now. Empty means the category lends
           nothing and the target keeps what it has.</p>
+        <p class="note">Keep (days) needs separate approval. Save it first, then preview the loss.
+          Changing the number suspends category retention until you apply it again.
+          New and moved targets also need approval. Individual limits and instance tiers still apply.</p>
         <div class="row2">${[["interval_s","Interval (s)",10,86400,1],
                              ["packets","Packets",3,50,1],
                              ["spacing_ms","Spacing (ms)",0,60000,1],
@@ -211,6 +214,7 @@ async function viewTargets(m){
               value="${(c.params&&c.params[k])||""}" placeholder="—"></div>`)}</div>
         <div class="acts">
           <button class="btn p s" data-cpsave="${c.id}">Save parameters</button>
+          <button class="btn s" data-cretention="${c.id}">Preview saved retention…</button>
           <button class="btn s" data-cpreset="${c.id}"
             title="Clear these fields on every target of the category, so its values apply">
             Make its targets inherit…</button></div></td></tr>`)}</tbody></table>`:html`<div class="empty">No category yet.</div>`);
@@ -243,6 +247,19 @@ async function viewTargets(m){
     try{const r=await api("PUT","/api/v1/admin/categories/"+id+"/params",body);
       toast("Parameters saved");render();}catch(e){toast(e.message,true);}
   });
+  document.querySelectorAll("[data-cretention]").forEach(b=>b.onclick=async()=>{
+    const id=b.dataset.cretention, path="/api/v1/admin/categories/"+id+"/retention";
+    try{
+      const p=await api("POST",path+"/preview",{});
+      if(!p.targets){toast("No targets awaiting approval");return;}
+      const loss=p.changes.map(c=>c.table+": "+c.rows+" rows ("+c.from+" → "+c.to+")").join("\n");
+      if(!confirm("Apply the saved "+p.days+"-day limit to "+p.targets+" target(s)?\n"+
+        "Additional rows lost at the next purge (estimate):\n"+loss+
+        "\n\nDeletion is permanent. Daily history cannot be restored from expired samples."))return;
+      await api("PUT",path,{token:p.token});
+      toast("Retention applied");render();
+    }catch(e){toast(e.message,true);}
+  });
   document.querySelectorAll("[data-cpreset]").forEach(b=>b.onclick=async()=>{
     const id=b.dataset.cpreset;
     const fields=["interval_s","packets","spacing_ms","timeout_ms","keep_days","trace_hours",
@@ -250,7 +267,7 @@ async function viewTargets(m){
         (document.getElementById("cp-"+id+"-"+k).value||"").trim()!=="");
     if(!fields.length){toast("Set a value on this category first",true);return;}
     if(!confirm("Clear "+fields.join(", ")+" on every target of this category, so the category's "+
-      "values apply to all of them? Measurements are untouched; only what the next one does changes."))
+      "values apply to all of them? Newly inherited retention needs separate approval."))
       return;
     try{const r=await api("POST","/api/v1/admin/categories/"+id+"/reset",{fields});
       toast(r.targets+" target(s) now inherit");render();}catch(e){toast(e.message,true);}
