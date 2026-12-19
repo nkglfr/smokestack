@@ -11,7 +11,7 @@ RUN CGO_ENABLED=0 go build -trimpath \
       -ldflags "-s -w -X main.Version=${VERSION} -X main.BuildDate=$(date -u +%Y-%m-%d)" \
       -o /smokestack .
 
-FROM alpine:3.23
+FROM alpine:3.25
 # `apk upgrade` before `apk add`, and it is not redundant with the tag above.
 # alpine:3.23 is a snapshot built on a given day; the 3.23 package repository
 # keeps receiving security patches after it. So a rebuild resolves the tag to
