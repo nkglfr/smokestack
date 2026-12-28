@@ -1017,10 +1017,19 @@ Thresholds change the **state shown**, not the measurements: history is untouche
 ### Interval and retention, per target
 
 The **interval** is free: anything from 10 seconds to a day. The only rule is
-the one that already existed — the burst must fit, so
-`packets × spacing + timeout` stays under 75 % of the interval. A target
-measured every 30 minutes is handled correctly: the "current" window used for
-its status follows its interval instead of being stuck at 15 minutes.
+the one that already existed — the burst must fit in 75 % of the interval —
+and what a burst costs depends on the protocol. ICMP and DNS send while
+earlier packets are still in flight, so theirs is
+`packets × spacing + timeout`. TCP, UDP echo, NTP, HTTP and SSH wait for each
+answer before sending the next request, so a timeout can be spent on every one
+of them and theirs is `(packets − 1) × max(spacing, timeout) + timeout`: ten
+packets spaced by 200 ms with a 3 s timeout take 30 s rather than 5 s, and need
+an interval to match. The check runs on write, so a target saved before this
+distinction was enforced keeps running and is flagged by the advice panel
+instead.
+
+A target measured every 30 minutes is handled correctly: the "current" window
+used for its status follows its interval instead of being stuck at 15 minutes.
 
 The **retention** can be set per target, in days, in *Keep measurements for*.
 Left at 0, the instance tiers apply. Those are a setting of their own, in

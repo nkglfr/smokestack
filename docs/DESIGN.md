@@ -656,9 +656,17 @@ wait for explicit approval so a category move cannot discard their history.
 Setting the category duration to zero stops category-level expiry.
 
 **Safeguard on targets.** Creating a target is refused if its burst does not
-fit in its interval: `packets × spacing_ms + timeout_ms` must stay below 75 %
-of `interval_s`. At 30 seconds this means 10 packets spaced by 200 ms, rather
-than SmokePing's 20 packets per second.
+fit in 75 % of `interval_s`, and the burst is the worst case of its protocol.
+ICMP and DNS send while earlier packets are still in flight, so theirs is
+`packets × spacing_ms + timeout_ms`; at 30 seconds this means 10 packets
+spaced by 200 ms, rather than SmokePing's 20 packets per second. TCP, UDP
+echo, NTP, HTTP and SSH wait for each answer, so a timeout can be spent per
+request and theirs is
+`(packets − 1) × max(spacing_ms, timeout_ms) + timeout_ms`: the same ten
+packets spaced by 200 ms, with a 3 s timeout, take 30 s rather than 5 s and do
+not fit a 30 s interval. The check runs on write, so a target saved before the
+distinction was enforced keeps running and is flagged by the advice panel
+instead.
 
 **Remote probes.** `POST /api/v1/ingest` accepts measurement batches from a
 probe on another machine, with `Authorization: Bearer <probe token>`. A

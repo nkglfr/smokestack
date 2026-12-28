@@ -17,9 +17,14 @@ change.
 | **Timeout** | How long a reply is still counted | 1000 ms on a national path, 2000 ms intercontinental |
 | **Keep measurements for** | Retention of this target, in days | 0 to follow the instance tiers; 7 or 30 for a test target |
 
-A burst must fit in its interval, with margin: `packets × spacing + timeout`
-must stay under 75 % of the interval. smokestack refuses a target that does
-not respect it.
+A burst must fit in its interval, with margin: it must stay under 75 % of the
+interval, and what it costs depends on the protocol. ICMP and DNS send their
+packets without waiting for each other, so their burst is
+`packets × spacing + timeout`. TCP, UDP echo, NTP, HTTP and SSH wait for each
+answer, so theirs is `(packets − 1) × max(spacing, timeout) + timeout`: with a
+3 s timeout, 10 packets spaced by 200 ms take 30 s rather than 5 s. smokestack
+refuses a target that does not respect it; one saved before this was enforced
+keeps running, and the advice panel suggests an interval that fits.
 
 **The default worth knowing**: 10 packets spaced by 200 ms, every 60 s. It is
 gentle on the target, gives 600 measurements an hour, and is what the
