@@ -2,6 +2,14 @@
 # run everything in containers. For published measurements, prefer the
 # native install (install.sh): see the disclaimer in DEPLOY.md § 12.
 FROM golang:1.26-alpine AS build
+# The fourth place the Go patch is named, with ci.yml, release.yml and the
+# Makefile's AUDIT_TOOLCHAIN; ci.yml says why a named patch rather than
+# whatever the image carries. `docker build` inherits nothing from the job's
+# environment, so without this line the image is compiled with whatever Go
+# the base image happens to hold -- which is how the 0.8.8 image was built
+# outside the very mechanism that release exists to deliver.
+# scripts/toolchain-check.sh fails the build if the four stop agreeing.
+ENV GOTOOLCHAIN=go1.26.12
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
