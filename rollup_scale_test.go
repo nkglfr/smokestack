@@ -28,8 +28,12 @@ const (
 //	    go test -run TestRollupScale -v -timeout 0 .
 //
 // An empty directory is filled first. A directory that already holds
-// measurements is timed as it is, so the same data can be measured before
-// and after a change; the clock is fixed for the same reason.
+// measurements is timed as it is, so a change to the full rebuild can be
+// measured on the same data; the clock is fixed for the same reason.
+//
+// The rows are inserted directly, not through the writer: a rollup driven
+// by new measurements would find none here, and needs some recorded with
+// RecordBatch before RollupTick.
 func TestRollupScale(t *testing.T) {
 	dir := os.Getenv("ROLLUP_SCALE_DIR")
 	if dir == "" {
