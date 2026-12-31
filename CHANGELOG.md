@@ -2,6 +2,14 @@
 
 Versions are published as signed releases; servers with automatic updates install the newest one directly, whatever versions came in between. The release workflow reads a section straight out of this file and publishes it as the release notes, so how an entry is written matters — see [DEPLOY.md § 6](DEPLOY.md#6-publishing-your-own-releases).
 
+## Unreleased
+
+- **The container image is built with the Go patch the rest of the project names.**
+
+  `ci.yml`, `release.yml` and the Makefile's audit pin all name `go1.26.12`, and the Dockerfile did not: it built on `golang:1.26-alpine`, a floating tag, and `docker build` inherits nothing from the job's environment. So the image published with 0.8.8 — a release whose whole purpose was to carry a standard library fix — was compiled with whatever Go the base image held that day, outside the mechanism that fix came through. The build stage now names the patch, and a check fails the build if the four stop agreeing, because a pin nobody remembers to move is worse than a floating tag: it looks right.
+
+  Only the container image is affected. The published binaries have carried `go1.26.12` since 0.8.8.
+
 ## 0.8.8
 
 **A corrective release, and the one that carries the standard library fix.** No new capability. Eight changes: the toolchain the binaries are compiled with, three routes by which measurements could be deleted without anyone having decided to delete them, two defects in what the back-office saved, and two corrections that change what gets measured and are announced as such below — a repeated ICMP reply no longer hides a lost packet, and the burst budget now describes what each protocol actually does. Seven of the eight came from outside, from `mhmtkcn`, reviewed and merged as a series.

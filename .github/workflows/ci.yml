@@ -95,6 +95,13 @@ jobs:
           if ! sh scripts/changelog-check.sh; then
             echo "::warning title=Changelog drift::a published version has no section in CHANGELOG.md; see the log above"
           fi
+      # A failure, where the changelog check above is only a warning. A
+      # documentation lag on main is not a broken build; four toolchain pins
+      # that disagree is one, because the thing that ships stops being the
+      # thing the audit judged. It has already happened: the 0.8.8 image was
+      # built outside the mechanism that release exists to deliver.
+      - name: Check that the Go toolchain pins agree
+        run: sh scripts/toolchain-check.sh
 
   # gofmt, vet, staticcheck, govulncheck — all four through `make audit`, so
   # that what runs here is what a contributor can run before pushing. The
